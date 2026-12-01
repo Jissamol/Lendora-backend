@@ -95,7 +95,7 @@ class SignupApiTests(APITestCase):
         self.assertIn('refresh_token', response.data)
         self.assertEqual(response.data['role'], get_user_model().Role.BORROWER)
 
-    def test_superuser_uses_django_admin_instead_of_frontend_login(self):
+    def test_superuser_login_returns_admin_role(self):
         user = get_user_model().objects.create_superuser(
             username='admin@example.com',
             email='admin@example.com',
@@ -108,12 +108,17 @@ class SignupApiTests(APITestCase):
             format='json',
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('admin portal', str(response.data).lower())
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['role'], 'admin')
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+        me_response = self.client.get('/api/auth/me/')
+        self.assertEqual(me_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(me_response.data['role'], 'admin')
+
+        self.client.credentials()
         self.assertTrue(self.client.login(username=user.username, password='a-strong-password-123'))
-
         admin_response = self.client.get('/admin/')
-
         self.assertEqual(admin_response.status_code, status.HTTP_200_OK)
 
     def test_refresh_verify_me_and_logout_token_flow(self):

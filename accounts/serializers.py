@@ -52,9 +52,7 @@ class LoginSerializer(TokenObtainPairSerializer):
 
     def validate(self, attrs):
         data = super().validate(attrs)
-        if self.user.is_superuser:
-            raise serializers.ValidationError('Administrators must sign in through the admin portal.')
-        data['role'] = self.user.role
+        data['role'] = 'admin' if self.user.is_superuser or self.user.is_staff else self.user.role
         data['access_token'] = data['access']
         data['refresh_token'] = data['refresh']
         return data

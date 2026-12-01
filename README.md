@@ -15,6 +15,6 @@
    .\env\Scripts\python.exe manage.py runserver
    ```
 
-Accounts use the custom `accounts.User` model with unique email addresses and a borrower or lender role. Create an administrator with `.\env\Scripts\python.exe manage.py createsuperuser` and sign in at `/admin/`. Administrators cannot register through public signup.
+Accounts use the custom `accounts.User` model with unique email addresses and a borrower or lender role. Create an administrator with `.\env\Scripts\python.exe manage.py createsuperuser`. Administrators cannot register through public signup. They sign in through `/api/auth/login/` and open the admin dashboard. Django's `/admin/` site remains available to superusers.
 
-The authentication API is available at `/api/auth/signup/` and `/api/auth/login/`. Lenders and borrowers are sent to their respective starter portals after signing in.
+The authentication API is available at `/api/auth/signup/` and `/api/auth/login/`. Lenders, borrowers, and administrators are sent to their own dashboards after signing in.
