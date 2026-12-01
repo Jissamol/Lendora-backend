@@ -22,11 +22,12 @@ class MeView(APIView):
 
     def get(self, request):
         user = request.user
+        role = 'admin' if user.is_superuser or user.is_staff else user.role
         return Response({
             'id': user.id,
             'name': user.get_full_name(),
             'email': user.email,
-            'role': user.role,
+            'role': role,
         })
 
 
