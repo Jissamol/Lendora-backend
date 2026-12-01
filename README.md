@@ -27,15 +27,19 @@ Resource endpoints use the existing JWT authentication (`Authorization: Bearer <
 | --- | --- | --- |
 | `GET`, `POST` | `/api/resources/` | Browse resources or create one |
 | `GET` | `/api/resources/my-resources/` | List the signed-in member's resources |
+| `GET` | `/api/resources/favorites/` | List the signed-in member's available favorites |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/resources/{id}/` | Read or manage a resource |
+| `POST`, `DELETE` | `/api/resources/{id}/favorite/` | Save or remove a favorite |
 | `GET`, `POST` | `/api/resources/{id}/images/` | List or upload resource images |
 | `DELETE` | `/api/resources/{id}/images/{image_id}/` | Remove a resource image |
 | `GET`, `POST` | `/api/categories/` | List categories or create one as an admin |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/categories/{id}/` | Manage a category as an admin |
 
-Resource list endpoints are paginated (`count`, `next`, `previous`, `results`; 12 per page). Use `search`, `category` (category ID), `condition`, and `availability` query parameters to filter. Image uploads use multipart form data, the repeated `images` field, and accept JPEG, PNG, or WebP up to 5 MB each (maximum 8 images per resource). The API validates image contents, not only file extensions. Local development serves uploaded files from `/media/`; configure durable media storage or a media proxy before production deployment.
+Resource list endpoints are paginated (`count`, `next`, `previous`, `results`; 12 per page). Combine `search`, `category` (category ID), `condition`, `availability`, and `location` query parameters. Search is partial and case-insensitive across title, description, and category text. `sort` accepts `recent`, `oldest`, `alphabetical`, or `nearest`. Nearest sorting and `distance_km` filtering (greater than 0 and up to 500 km) require both `latitude` and `longitude` query parameters. Resource coordinates are optional, are used for approximate distance only, and are hidden from anyone except the resource owner and administrators. Use neighborhood-center coordinates, never a home address.
 
-Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner.
+Public `location` values are approximate neighborhood/town names; the API rejects common street-address, unit, and postal-code formats. Lender responses include a display name only; email and user IDs are not exposed. Image uploads use multipart form data, the repeated `images` field, and accept JPEG, PNG, or WebP up to 5 MB each (maximum 8 images per resource). The API validates image contents, not only file extensions. Local development serves uploaded files from `/media/`; configure durable media storage or a media proxy before production deployment.
+
+Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner. Favorites are private to the signed-in account and can be saved only for currently available resources.
 
 ## API checks
 

@@ -4,6 +4,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     CategoryViewSet,
     MyResourcesListView,
+    ResourceFavoriteView,
+    ResourceFavoritesListView,
     ResourceDetailView,
     ResourceImageDeleteView,
     ResourceImageListCreateView,
@@ -16,7 +18,13 @@ router.register('categories', CategoryViewSet, basename='category')
 
 urlpatterns = [
     path('resources/', ResourceListCreateView.as_view(), name='resource-list'),
+    path('resources/favorites/', ResourceFavoritesListView.as_view(), name='resource-favorites'),
     path('resources/my-resources/', MyResourcesListView.as_view(), name='my-resources'),
+    path(
+        'resources/<int:resource_id>/favorite/',
+        ResourceFavoriteView.as_view(),
+        name='resource-favorite',
+    ),
     path('resources/<int:pk>/', ResourceDetailView.as_view(), name='resource-detail'),
     path(
         'resources/<int:resource_id>/images/',

@@ -1,5 +1,9 @@
+import math
+
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import BooleanField, Exists, ExpressionWrapper, F, FloatField, OuterRef, Q, Value
+from django.db.models.functions import Cast, Cos, Lower, Power, Radians, Sqrt
+from django.shortcuts import get_object_or_404
 from rest_framework import generics, status, viewsets
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -7,7 +11,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated, IsAuthenticate
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Category, Resource, ResourceImage
+from .models import Category, Favorite, Resource, ResourceImage
 from .permissions import IsAdminOrReadOnly, IsOwnerOrAdmin
 from .serializers import (
     MAX_IMAGES_PER_RESOURCE,
@@ -20,6 +24,107 @@ from .serializers import (
 
 def is_admin(user):
     return user.is_authenticated and (user.is_staff or user.is_superuser)
+
+
+def with_favorite_flag(queryset, user):
+    if user.is_authenticated:
+        favorite = Favorite.objects.filter(resource_id=OuterRef('pk'), user_id=user.pk)
+        return queryset.annotate(is_favorite=Exists(favorite))
+    return queryset.annotate(is_favorite=Value(False, output_field=BooleanField()))
+
+
+def apply_resource_filters(request, queryset):
+    category = request.query_params.get('category') or request.query_params.get('category_id')
+    if category:
+        if not category.isdigit():
+            raise ValidationError({'category': 'Provide a valid category ID.'})
+        queryset = queryset.filter(category_id=category)
+
+    condition = request.query_params.get('condition')
+    if condition:
+        if condition not in Resource.Condition.values:
+            raise ValidationError({'condition': 'Provide a valid resource condition.'})
+        queryset = queryset.filter(condition=condition)
+
+    availability = request.query_params.get('availability') or request.query_params.get('availability_status')
+    if availability:
+        if availability not in Resource.Availability.values:
+            raise ValidationError({'availability': 'Provide a valid availability status.'})
+        queryset = queryset.filter(availability_status=availability)
+
+    search = request.query_params.get('search', '').strip()
+    if search:
+        for term in search.split():
+            queryset = queryset.filter(
+                Q(title__icontains=term)
+                | Q(description__icontains=term)
+                | Q(category__name__icontains=term)
+                | Q(category__description__icontains=term)
+            )
+
+    location = request.query_params.get('location', '').strip()
+    if location:
+        queryset = queryset.filter(location__icontains=location)
+
+    raw_latitude = request.query_params.get('latitude')
+    raw_longitude = request.query_params.get('longitude')
+    if bool(raw_latitude) != bool(raw_longitude):
+        raise ValidationError({'location': 'Provide both latitude and longitude.'})
+
+    has_origin = bool(raw_latitude and raw_longitude)
+    if has_origin:
+        try:
+            latitude = float(raw_latitude)
+            longitude = float(raw_longitude)
+        except (TypeError, ValueError):
+            raise ValidationError({'location': 'Provide valid latitude and longitude values.'})
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or not -90 <= latitude <= 90
+            or not -180 <= longitude <= 180
+        ):
+            raise ValidationError({'location': 'Latitude or longitude is outside its valid range.'})
+
+        resource_latitude = Cast(F('latitude'), FloatField())
+        resource_longitude = Cast(F('longitude'), FloatField())
+        north_south_km = (resource_latitude - Value(latitude)) * Value(111.32)
+        east_west_km = (
+            (resource_longitude - Value(longitude))
+            * Value(111.32)
+            * Cos(Radians(Value(latitude)))
+        )
+        distance = Sqrt(Power(north_south_km, Value(2.0)) + Power(east_west_km, Value(2.0)))
+        queryset = queryset.annotate(
+            distance_km=ExpressionWrapper(distance, output_field=FloatField())
+        )
+
+    raw_distance = request.query_params.get('distance_km')
+    if raw_distance:
+        try:
+            distance_km = float(raw_distance)
+        except (TypeError, ValueError):
+            raise ValidationError({'distance_km': 'Provide a valid distance in kilometers.'})
+        if not math.isfinite(distance_km) or not 0 < distance_km <= 500:
+            raise ValidationError({'distance_km': 'Distance must be greater than 0 and no more than 500 km.'})
+        if not has_origin:
+            raise ValidationError({'distance_km': 'Provide latitude and longitude to filter by distance.'})
+        queryset = queryset.filter(distance_km__lte=distance_km)
+
+    sort = request.query_params.get('sort', 'recent')
+    if sort == 'recent':
+        queryset = queryset.order_by('-created_at', 'pk')
+    elif sort == 'oldest':
+        queryset = queryset.order_by('created_at', 'pk')
+    elif sort == 'alphabetical':
+        queryset = queryset.order_by(Lower('title'), 'pk')
+    elif sort == 'nearest':
+        if not has_origin:
+            raise ValidationError({'sort': 'Provide latitude and longitude to sort by distance.'})
+        queryset = queryset.order_by(F('distance_km').asc(nulls_last=True), '-created_at', 'pk')
+    else:
+        raise ValidationError({'sort': 'Choose recent, oldest, alphabetical, or nearest.'})
+    return queryset
 
 
 class ResourceListCreateView(generics.ListCreateAPIView):
@@ -38,33 +143,8 @@ class ResourceListCreateView(generics.ListCreateAPIView):
             )
         else:
             queryset = queryset.filter(availability_status=Resource.Availability.AVAILABLE)
-
-        category = self.request.query_params.get('category') or self.request.query_params.get('category_id')
-        if category:
-            if not category.isdigit():
-                raise ValidationError({'category': 'Provide a valid category ID.'})
-            queryset = queryset.filter(category_id=category)
-
-        condition = self.request.query_params.get('condition')
-        if condition:
-            valid_conditions = Resource.Condition.values
-            if condition not in valid_conditions:
-                raise ValidationError({'condition': 'Provide a valid resource condition.'})
-            queryset = queryset.filter(condition=condition)
-
-        availability = self.request.query_params.get('availability') or self.request.query_params.get('availability_status')
-        if availability:
-            valid_statuses = Resource.Availability.values
-            if availability not in valid_statuses:
-                raise ValidationError({'availability': 'Provide a valid availability status.'})
-            queryset = queryset.filter(availability_status=availability)
-
-        search = self.request.query_params.get('search', '').strip()
-        if search:
-            queryset = queryset.filter(
-                Q(title__icontains=search) | Q(description__icontains=search)
-            )
-        return queryset
+        queryset = with_favorite_flag(queryset, user)
+        return apply_resource_filters(self.request, queryset)
 
     def get_permissions(self):
         if self.request.method == 'POST':
@@ -100,28 +180,49 @@ class MyResourcesListView(generics.ListAPIView):
 
     def get_queryset(self):
         queryset = (
-            Resource.objects.filter(owner=self.request.user)
-            .select_related('owner', 'category')
-            .prefetch_related('images')
-        )
-        category = self.request.query_params.get('category') or self.request.query_params.get('category_id')
-        if category:
-            if not category.isdigit():
-                raise ValidationError({'category': 'Provide a valid category ID.'})
-            queryset = queryset.filter(category_id=category)
-
-        availability = self.request.query_params.get('availability') or self.request.query_params.get('availability_status')
-        if availability:
-            if availability not in Resource.Availability.values:
-                raise ValidationError({'availability': 'Provide a valid availability status.'})
-            queryset = queryset.filter(availability_status=availability)
-
-        search = self.request.query_params.get('search', '').strip()
-        if search:
-            queryset = queryset.filter(
-                Q(title__icontains=search) | Q(description__icontains=search)
+            apply_resource_filters(
+                self.request,
+                with_favorite_flag(
+                    Resource.objects.filter(owner=self.request.user)
+                    .select_related('owner', 'category')
+                    .prefetch_related('images'),
+                    self.request.user,
+                ),
             )
+        )
         return queryset
+
+
+class ResourceFavoritesListView(generics.ListAPIView):
+    serializer_class = ResourceSerializer
+    permission_classes = (IsAuthenticated,)
+
+    def get_queryset(self):
+        queryset = Resource.objects.filter(
+            favorites__user=self.request.user,
+            availability_status=Resource.Availability.AVAILABLE,
+        ).select_related('owner', 'category').prefetch_related('images')
+        queryset = with_favorite_flag(queryset.distinct(), self.request.user)
+        return apply_resource_filters(self.request, queryset)
+
+
+class ResourceFavoriteView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request, resource_id):
+        resource = get_object_or_404(
+            Resource.objects.filter(availability_status=Resource.Availability.AVAILABLE),
+            pk=resource_id,
+        )
+        _, created = Favorite.objects.get_or_create(user=request.user, resource=resource)
+        return Response(
+            {'is_favorite': True},
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+    def delete(self, request, resource_id):
+        Favorite.objects.filter(user=request.user, resource_id=resource_id).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ResourceDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -133,15 +234,16 @@ class ResourceDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         user = self.request.user
         if is_admin(user):
-            return self.queryset
-        queryset = self.queryset.filter(
-            availability_status=Resource.Availability.AVAILABLE
-        )
-        if user.is_authenticated:
+            queryset = self.queryset
+        else:
             queryset = self.queryset.filter(
-                Q(availability_status=Resource.Availability.AVAILABLE) | Q(owner=user)
+                availability_status=Resource.Availability.AVAILABLE
             )
-        return queryset
+            if user.is_authenticated:
+                queryset = self.queryset.filter(
+                    Q(availability_status=Resource.Availability.AVAILABLE) | Q(owner=user)
+                )
+        return with_favorite_flag(queryset, user)
 
     def perform_update(self, serializer):
         uploads = self.request.FILES.getlist('images')

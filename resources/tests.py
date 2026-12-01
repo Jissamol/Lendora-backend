@@ -9,7 +9,7 @@ from PIL import Image
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Category, Resource, ResourceImage, ResourceImage
+from .models import Category, Favorite, Resource, ResourceImage
 
 
 class ResourceApiTests(APITestCase):
@@ -139,7 +139,111 @@ class ResourceApiTests(APITestCase):
         response = self.client.get(f'/api/resources/{self.resource.pk}/')
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data['owner']['name'], self.owner.username)
+        self.assertEqual(response.data['owner'], {'name': 'Lendora member'})
+        self.assertNotIn('email', response.data['owner'])
+        self.assertIsNone(response.data['latitude'])
+        self.assertIsNone(response.data['longitude'])
+
+    def test_owner_coordinates_are_private_and_public_location_is_approximate(self):
+        self.resource.latitude = '10.012345'
+        self.resource.longitude = '76.012345'
+        self.resource.save()
+
+        self.client.force_authenticate(self.other_user)
+        public_response = self.client.get(f'/api/resources/{self.resource.pk}/')
+        self.client.force_authenticate(self.owner)
+        owner_response = self.client.get(f'/api/resources/{self.resource.pk}/')
+
+        self.assertIsNone(public_response.data['latitude'])
+        self.assertIsNone(public_response.data['longitude'])
+        self.assertEqual(owner_response.data['latitude'], '10.012345')
+        self.assertEqual(owner_response.data['longitude'], '76.012345')
+
+    def test_owner_can_clear_optional_coordinates(self):
+        self.resource.latitude = '10.012345'
+        self.resource.longitude = '76.012345'
+        self.resource.save()
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.patch(
+            f'/api/resources/{self.resource.pk}/',
+            {'latitude': '', 'longitude': ''},
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.resource.refresh_from_db()
+        self.assertIsNone(self.resource.latitude)
+        self.assertIsNone(self.resource.longitude)
+
+    def test_search_matches_category_case_insensitively_and_location_filter(self):
+        response = self.client.get('/api/resources/?search=TOOLS&location=chI')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+
+    def test_nearest_sort_and_distance_filter_use_private_coordinates(self):
+        self.resource.latitude = '10.000000'
+        self.resource.longitude = '76.000000'
+        self.resource.save()
+        farther = Resource.objects.create(
+            owner=self.owner,
+            title='Farther resource',
+            description='Another shared item.',
+            category=self.category,
+            condition=Resource.Condition.GOOD,
+            location='Kochi',
+            latitude='10.100000',
+            longitude='76.100000',
+        )
+        response = self.client.get(
+            '/api/resources/?latitude=10.001&longitude=76.001&sort=nearest&distance_km=5',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['id'], self.resource.pk)
+        self.assertIsNotNone(response.data['results'][0]['distance_km'])
+        self.assertIsNone(response.data['results'][0]['latitude'])
+        self.assertIsNone(response.data['results'][0]['longitude'])
+        self.assertNotEqual(farther.pk, response.data['results'][0]['id'])
+
+    def test_nearest_sort_requires_an_origin(self):
+        response = self.client.get('/api/resources/?sort=nearest')
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('sort', response.data)
+
+    def test_resource_location_rejects_street_addresses_and_postal_codes(self):
+        self.client.force_authenticate(self.owner)
+        response = self.client.post(
+            '/api/resources/',
+            {
+                'title': 'Ladder',
+                'description': 'A sturdy ladder.',
+                'category_id': self.category.pk,
+                'condition': 'good',
+                'location': '12 Main Road, Kochi 682001',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('location', response.data)
+
+    def test_authenticated_user_can_save_and_remove_a_favorite(self):
+        self.client.force_authenticate(self.other_user)
+        save_response = self.client.post(f'/api/resources/{self.resource.pk}/favorite/')
+        favorites_response = self.client.get('/api/resources/favorites/')
+        remove_response = self.client.delete(f'/api/resources/{self.resource.pk}/favorite/')
+        empty_response = self.client.get('/api/resources/favorites/')
+
+        self.assertEqual(save_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(favorites_response.data['count'], 1)
+        self.assertTrue(favorites_response.data['results'][0]['is_favorite'])
+        self.assertEqual(remove_response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(empty_response.data['count'], 0)
+        self.assertFalse(Favorite.objects.filter(user=self.other_user).exists())
 
     def test_condition_and_availability_filters(self):
         response = self.client.get('/api/resources/?condition=good&availability=available')

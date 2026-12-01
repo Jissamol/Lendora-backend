@@ -1,13 +1,14 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
 from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
 
 from .models import Category, Resource, ResourceImage
+from .validators import validate_approximate_location
 
 
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
 ALLOWED_IMAGE_FORMATS = {'JPEG', 'PNG', 'WEBP'}
 MAX_IMAGES_PER_RESOURCE = 8
-
 
 def validate_image_file(image):
     if image.size > MAX_IMAGE_SIZE:
@@ -49,11 +50,10 @@ class CategorySerializer(serializers.ModelSerializer):
 
 
 class ResourceOwnerSerializer(serializers.Serializer):
-    id = serializers.IntegerField(read_only=True)
     name = serializers.SerializerMethodField()
 
     def get_name(self, owner):
-        return owner.get_full_name().strip() or owner.get_username()
+        return owner.get_full_name().strip() or 'Lendora member'
 
 
 class ResourceImageSerializer(serializers.ModelSerializer):
@@ -77,6 +77,28 @@ class NullableDurationField(serializers.IntegerField):
         return super().to_internal_value(data)
 
 
+class PrivateCoordinateField(serializers.DecimalField):
+    def to_internal_value(self, data):
+        if data == '':
+            return None
+        return super().to_internal_value(data)
+
+    def get_attribute(self, instance):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not (
+            user
+            and user.is_authenticated
+            and (
+                user.is_staff
+                or user.is_superuser
+                or instance.owner_id == user.pk
+            )
+        ):
+            return None
+        return super().get_attribute(instance)
+
+
 class ResourceSerializer(serializers.ModelSerializer):
     owner = ResourceOwnerSerializer(read_only=True)
     category = CategorySerializer(read_only=True)
@@ -86,6 +108,24 @@ class ResourceSerializer(serializers.ModelSerializer):
         write_only=True,
     )
     images = ResourceImageSerializer(many=True, read_only=True)
+    latitude = PrivateCoordinateField(
+        max_digits=9,
+        decimal_places=6,
+        min_value=-90,
+        max_value=90,
+        required=False,
+        allow_null=True,
+    )
+    longitude = PrivateCoordinateField(
+        max_digits=9,
+        decimal_places=6,
+        min_value=-180,
+        max_value=180,
+        required=False,
+        allow_null=True,
+    )
+    distance_km = serializers.SerializerMethodField()
+    is_favorite = serializers.SerializerMethodField()
     minimum_lending_days = NullableDurationField(
         min_value=1,
         max_value=32767,
@@ -111,6 +151,10 @@ class ResourceSerializer(serializers.ModelSerializer):
             'condition',
             'location',
             'availability_status',
+            'latitude',
+            'longitude',
+            'distance_km',
+            'is_favorite',
             'minimum_lending_days',
             'maximum_lending_days',
             'images',
@@ -118,6 +162,14 @@ class ResourceSerializer(serializers.ModelSerializer):
             'updated_at',
         )
         read_only_fields = ('id', 'owner', 'created_at', 'updated_at')
+
+    def validate_location(self, value):
+        location = value.strip()
+        try:
+            validate_approximate_location(location)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.messages)
+        return location
 
     def validate(self, attrs):
         minimum = attrs.get(
@@ -132,4 +184,25 @@ class ResourceSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 'maximum_lending_days': 'Maximum lending duration must be at least the minimum duration.',
             })
+        latitude = attrs.get('latitude', getattr(self.instance, 'latitude', None))
+        longitude = attrs.get('longitude', getattr(self.instance, 'longitude', None))
+        if (latitude is None) != (longitude is None):
+            raise serializers.ValidationError({
+                'latitude': 'Provide both approximate latitude and longitude, or leave both blank.',
+            })
         return attrs
+
+    def get_distance_km(self, resource):
+        distance = getattr(resource, 'distance_km', None)
+        return round(float(distance), 1) if distance is not None else None
+
+    def get_is_favorite(self, resource):
+        if hasattr(resource, 'is_favorite'):
+            return bool(resource.is_favorite)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        return bool(
+            user
+            and user.is_authenticated
+            and resource.favorites.filter(user=user).exists()
+        )
