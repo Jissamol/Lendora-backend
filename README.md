@@ -103,12 +103,28 @@ Peer reviews are tied to completed borrowing requests. Either the borrower or re
 
 Public profiles expose display names only, along with the average and total of visible reviews and recent written feedback. Resource details link to the lender's profile. Borrowers and lenders can submit their transaction review from completed request details. Signed-in users can report reviews; staff can review the report, hide inappropriate feedback from profiles, restore it, or remove it. Staff moderation is also available in Django admin.
 
+## AI resource features
+
+AI assistance is optional and never publishes generated content automatically. Configure `GEMINI_API_KEY` in the backend `.env` to enable Gemini image analysis, description drafting, and borrowing-intent extraction. The key stays on the server. When Gemini is configured, an image submitted for analysis is sent to Google; users are informed in the resource form before choosing the feature. Without a key or when the provider is unavailable, image analysis returns a manual-entry message, descriptions use a factual editable template, and borrowing intent uses rule-based extraction.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/ai/analyze-image/` | Suggest an item name, existing category, and tags from an authenticated user's JPEG, PNG, or WebP image |
+| `POST` | `/api/ai/generate-description/` | Draft a description from the submitted title, category, condition, and optional factual details |
+| `GET` | `/api/ai/search/?q=...` | Search public available listings by semantic meaning, with the regular resource filters and pagination |
+| `GET` | `/api/ai/recommendations/` | Recommend available listings using optional `q`, comma-separated `categories`, and approximate coordinates or the member's saved location |
+| `POST` | `/api/ai/assistant/` | Extract borrowing needs and return matching available database listings for an authenticated member |
+
+Sentence Transformers is also optional. Install `requirements-ai.txt` to enable local semantic embeddings; the model defaults to `sentence-transformers/all-MiniLM-L6-v2` and is loaded on first semantic search. Without that dependency/model, semantic search uses a lexical fallback and reports the active mode in its response. Resource embeddings are stored as PostgreSQL JSON because the current database setup does not provide pgvector; similarity is ranked in the application over a bounded candidate set. This implementation is suitable for the current project scale, not a substitute for pgvector indexing at larger inventory volumes.
+
+Resource tags are optional, editable comma-separated values (up to 12, 40 characters each). AI-suggested tags are shown for review before they are applied. The borrowing assistant only serializes resources returned by the available-resource database query; it does not generate inventory or availability claims. All AI endpoints have scoped request throttles. Set `GEMINI_MODEL` and `SENTENCE_TRANSFORMER_MODEL` to override the defaults.
+
 ## API checks
 
-Run the account-location, resource, borrowing, notification, peer-review, review-report/moderation, geographic filtering, validation, upload, and category tests with:
+Run the account-location, resource, borrowing, notification, peer-review, AI, review-report/moderation, geographic filtering, validation, upload, and category tests with:
 
 ```powershell
-.\env\Scripts\python.exe manage.py test accounts resources notifications
+.\env\Scripts\python.exe manage.py test accounts resources notifications ai_assistant
 ```
 
 In Postman, sign in at `/api/auth/login/`, copy the `access` token to the Bearer Token authorization tab, and try the endpoints above. Verify borrowing with separate lender and borrower accounts. Use `multipart/form-data` for resource creation with images and use a separate `images` form field for each file.

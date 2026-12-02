@@ -1,0 +1,2 @@
+# Optional local semantic-search model; the standard API retains lexical fallback without it.
+sentence-transformers>=5.1,<6

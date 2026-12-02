@@ -49,6 +49,7 @@ class Resource(models.Model):
     )
     condition = models.CharField(max_length=12, choices=Condition.choices)
     location = models.CharField(max_length=180, validators=[validate_approximate_location])
+    tags = models.JSONField(default=list, blank=True)
     city = models.CharField(max_length=100, blank=True)
     state = models.CharField(max_length=100, blank=True)
     latitude = models.DecimalField(max_digits=9, decimal_places=6, blank=True, null=True, db_index=True)

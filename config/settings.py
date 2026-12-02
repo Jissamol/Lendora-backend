@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     'accounts',
     'resources',
     'notifications',
+    'ai_assistant',
 ]
 
 MIDDLEWARE = [
@@ -105,7 +106,21 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 12,
+    'DEFAULT_THROTTLE_RATES': {
+        'ai_image': '10/hour',
+        'ai_description': '30/hour',
+        'ai_search': '60/min',
+        'ai_recommendations': '30/hour',
+        'ai_assistant': '20/hour',
+    },
 }
+
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
+GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
+SENTENCE_TRANSFORMER_MODEL = os.getenv(
+    'SENTENCE_TRANSFORMER_MODEL',
+    'sentence-transformers/all-MiniLM-L6-v2',
+)
 
 SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('Bearer',),

@@ -106,6 +106,7 @@ class PrivateCoordinateField(serializers.DecimalField):
 class ResourceSerializer(serializers.ModelSerializer):
     owner = ResourceOwnerSerializer(read_only=True)
     owner_profile_id = serializers.IntegerField(source='owner_id', read_only=True)
+    tags = serializers.JSONField(required=False)
     category = CategorySerializer(read_only=True)
     category_id = serializers.PrimaryKeyRelatedField(
         source='category',
@@ -159,6 +160,7 @@ class ResourceSerializer(serializers.ModelSerializer):
             'category_id',
             'condition',
             'location',
+            'tags',
             'city',
             'state',
             'availability_status',
@@ -184,6 +186,22 @@ class ResourceSerializer(serializers.ModelSerializer):
         except DjangoValidationError as error:
             raise serializers.ValidationError(error.messages)
         return location
+
+    def validate_tags(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError('Provide tags as a list of strings.')
+        tags = []
+        for value_item in value:
+            if not isinstance(value_item, str):
+                raise serializers.ValidationError('Each tag must be text.')
+            tag = value_item.strip()
+            if len(tag) > 40:
+                raise serializers.ValidationError('Each tag must be 40 characters or fewer.')
+            if tag and tag.casefold() not in {existing.casefold() for existing in tags}:
+                tags.append(tag)
+            if len(tags) > 12:
+                raise serializers.ValidationError('A resource can have up to 12 tags.')
+        return tags
 
     def validate_city(self, value):
         return value.strip()
