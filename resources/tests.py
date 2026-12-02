@@ -1,3 +1,4 @@
+from datetime import timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -5,11 +6,12 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.utils import timezone
 from PIL import Image
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Category, Favorite, Resource, ResourceImage
+from .models import BorrowRequest, Category, Favorite, Resource, ResourceImage
 
 
 class ResourceApiTests(APITestCase):
@@ -391,3 +393,189 @@ class ResourceApiTests(APITestCase):
         response = self.client.post('/api/categories/', {'name': 'tools'}, format='json')
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class BorrowRequestApiTests(APITestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.owner = user_model.objects.create_user(
+            username='lender@example.com',
+            email='lender@example.com',
+            password='strong-password-123',
+        )
+        self.borrower = user_model.objects.create_user(
+            username='borrower@example.com',
+            email='borrower@example.com',
+            password='strong-password-123',
+        )
+        self.other_borrower = user_model.objects.create_user(
+            username='other-borrower@example.com',
+            email='other-borrower@example.com',
+            password='strong-password-123',
+        )
+        category = Category.objects.create(name='Borrowing test tools')
+        self.resource = Resource.objects.create(
+            owner=self.owner,
+            title='Community drill',
+            description='A drill available to neighbors.',
+            category=category,
+            condition=Resource.Condition.GOOD,
+            location='Kochi',
+            minimum_lending_days=1,
+            maximum_lending_days=14,
+        )
+        self.today = timezone.localdate()
+
+    def create_request(self, borrower=None, start_date=None, return_date=None, resource=None):
+        borrower = borrower or self.borrower
+        start_date = start_date or self.today + timedelta(days=2)
+        return_date = return_date or start_date + timedelta(days=3)
+        self.client.force_authenticate(borrower)
+        return self.client.post(
+            '/api/borrow-requests/',
+            {
+                'resource_id': (resource or self.resource).pk,
+                'start_date': start_date.isoformat(),
+                'expected_return_date': return_date.isoformat(),
+                'message': 'I would take good care of it.',
+                'purpose': 'Repair a bookshelf',
+                'borrower': self.owner.pk,
+            },
+            format='json',
+        )
+
+    def test_create_request_assigns_borrower_and_lists_for_both_parties(self):
+        response = self.create_request()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['status'], BorrowRequest.Status.PENDING)
+        self.assertEqual(response.data['borrower']['name'], 'Lendora member')
+        self.assertEqual(response.data['lender']['name'], 'Lendora member')
+        self.assertEqual(response.data['resource']['id'], self.resource.pk)
+
+        borrower_list = self.client.get('/api/borrow-requests/')
+        self.client.force_authenticate(self.owner)
+        lender_list = self.client.get('/api/borrow-requests/incoming/')
+        self.assertEqual(borrower_list.data['count'], 1)
+        self.assertEqual(lender_list.data['count'], 1)
+
+    def test_rejects_own_unavailable_invalid_and_duplicate_requests(self):
+        own_resource_response = self.create_request(resource=Resource.objects.create(
+            owner=self.borrower,
+            title='Borrower-owned resource',
+            description='Not borrowable by its owner.',
+            category=self.resource.category,
+            condition=Resource.Condition.GOOD,
+            location='Kochi',
+        ))
+        self.assertEqual(own_resource_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.resource.availability_status = Resource.Availability.UNAVAILABLE
+        self.resource.save()
+        unavailable_response = self.create_request()
+        self.assertEqual(unavailable_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.resource.availability_status = Resource.Availability.AVAILABLE
+        self.resource.save()
+        past_response = self.create_request(start_date=self.today - timedelta(days=1))
+        invalid_range_response = self.create_request(
+            start_date=self.today + timedelta(days=1),
+            return_date=self.today + timedelta(days=1),
+        )
+        self.assertEqual(past_response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid_range_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        first_response = self.create_request()
+        duplicate_response = self.create_request()
+        self.assertEqual(first_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(duplicate_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_only_owner_can_approve_and_approved_dates_cannot_overlap(self):
+        start = self.today + timedelta(days=3)
+        end = start + timedelta(days=3)
+        first = self.create_request(start_date=start, return_date=end)
+        second = self.create_request(
+            borrower=self.other_borrower,
+            start_date=start + timedelta(days=1),
+            return_date=end + timedelta(days=1),
+        )
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+
+        self.client.force_authenticate(self.borrower)
+        forbidden = self.client.post(f"/api/borrow-requests/{first.data['id']}/approve/")
+        self.client.force_authenticate(self.owner)
+        approved = self.client.post(f"/api/borrow-requests/{first.data['id']}/approve/")
+        overlapping = self.client.post(f"/api/borrow-requests/{second.data['id']}/approve/")
+
+        self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(approved.status_code, status.HTTP_200_OK)
+        self.assertEqual(approved.data['status'], BorrowRequest.Status.APPROVED)
+        self.assertEqual(overlapping.status_code, status.HTTP_409_CONFLICT)
+
+    def test_borrower_can_cancel_pending_request_and_request_again(self):
+        created = self.create_request()
+        self.client.force_authenticate(self.owner)
+        forbidden = self.client.post(f"/api/borrow-requests/{created.data['id']}/cancel/")
+        self.client.force_authenticate(self.borrower)
+        cancelled = self.client.post(f"/api/borrow-requests/{created.data['id']}/cancel/")
+        next_request = self.create_request()
+
+        self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(cancelled.data['status'], BorrowRequest.Status.CANCELLED)
+        self.assertEqual(next_request.status_code, status.HTTP_201_CREATED)
+
+    def test_owner_can_reject_pending_request(self):
+        created = self.create_request()
+        self.client.force_authenticate(self.owner)
+        rejected = self.client.post(f"/api/borrow-requests/{created.data['id']}/reject/")
+
+        self.assertEqual(rejected.status_code, status.HTTP_200_OK)
+        self.assertEqual(rejected.data['status'], BorrowRequest.Status.REJECTED)
+
+    def test_active_request_becomes_overdue_after_return_date(self):
+        created = self.create_request(
+            start_date=self.today,
+            return_date=self.today + timedelta(days=2),
+        )
+        self.client.force_authenticate(self.owner)
+        approved = self.client.post(f"/api/borrow-requests/{created.data['id']}/approve/")
+        borrow_request = BorrowRequest.objects.get(pk=created.data['id'])
+        borrow_request.start_date = self.today - timedelta(days=3)
+        borrow_request.expected_return_date = self.today - timedelta(days=1)
+        borrow_request.save(update_fields=('start_date', 'expected_return_date'))
+
+        self.client.force_authenticate(self.borrower)
+        response = self.client.get(f"/api/borrow-requests/{created.data['id']}/")
+
+        self.assertEqual(approved.data['status'], BorrowRequest.Status.ACTIVE)
+        self.assertEqual(response.data['status'], BorrowRequest.Status.OVERDUE)
+
+    def test_active_borrowing_can_be_returned_and_completed(self):
+        created = self.create_request(
+            start_date=self.today,
+            return_date=self.today + timedelta(days=2),
+        )
+        self.client.force_authenticate(self.owner)
+        approved = self.client.post(f"/api/borrow-requests/{created.data['id']}/approve/")
+
+        self.assertEqual(approved.data['status'], BorrowRequest.Status.ACTIVE)
+        self.resource.refresh_from_db()
+        self.assertEqual(self.resource.availability_status, Resource.Availability.BORROWED)
+
+        self.client.force_authenticate(self.borrower)
+        returned = self.client.post(f"/api/borrow-requests/{created.data['id']}/return/")
+        self.client.force_authenticate(self.owner)
+        completed = self.client.post(f"/api/borrow-requests/{created.data['id']}/complete/")
+
+        self.assertEqual(returned.data['status'], BorrowRequest.Status.RETURN_REQUESTED)
+        self.assertEqual(completed.data['status'], BorrowRequest.Status.COMPLETED)
+        self.resource.refresh_from_db()
+        self.assertEqual(self.resource.availability_status, Resource.Availability.AVAILABLE)
+
+    def test_request_details_are_private_to_borrower_and_lender(self):
+        created = self.create_request()
+        self.client.force_authenticate(self.other_borrower)
+        response = self.client.get(f"/api/borrow-requests/{created.data['id']}/")
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

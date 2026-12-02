@@ -11,12 +11,38 @@ from .views import (
     ResourceImageListCreateView,
     ResourceListCreateView,
 )
+from .borrowing_views import (
+    BorrowRequestActionView,
+    BorrowRequestDetailView,
+    BorrowRequestListCreateView,
+    IncomingBorrowRequestListView,
+)
 
 
 router = DefaultRouter()
 router.register('categories', CategoryViewSet, basename='category')
 
 urlpatterns = [
+    path(
+        'borrow-requests/',
+        BorrowRequestListCreateView.as_view(),
+        name='borrow-request-list',
+    ),
+    path(
+        'borrow-requests/incoming/',
+        IncomingBorrowRequestListView.as_view(),
+        name='incoming-borrow-requests',
+    ),
+    path(
+        'borrow-requests/<int:request_id>/<str:action>/',
+        BorrowRequestActionView.as_view(),
+        name='borrow-request-action',
+    ),
+    path(
+        'borrow-requests/<int:pk>/',
+        BorrowRequestDetailView.as_view(),
+        name='borrow-request-detail',
+    ),
     path('resources/', ResourceListCreateView.as_view(), name='resource-list'),
     path('resources/favorites/', ResourceFavoritesListView.as_view(), name='resource-favorites'),
     path('resources/my-resources/', MyResourcesListView.as_view(), name='my-resources'),

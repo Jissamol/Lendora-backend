@@ -93,6 +93,63 @@ class Resource(models.Model):
         return self.title
 
 
+class BorrowRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        APPROVED = 'approved', 'Approved'
+        REJECTED = 'rejected', 'Rejected'
+        CANCELLED = 'cancelled', 'Cancelled'
+        ACTIVE = 'active', 'Active'
+        RETURN_REQUESTED = 'return_requested', 'Return requested'
+        COMPLETED = 'completed', 'Completed'
+        OVERDUE = 'overdue', 'Overdue'
+
+    resource = models.ForeignKey(
+        Resource,
+        on_delete=models.CASCADE,
+        related_name='borrow_requests',
+    )
+    borrower = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='borrow_requests',
+    )
+    start_date = models.DateField()
+    expected_return_date = models.DateField()
+    message = models.TextField(max_length=1000)
+    purpose = models.CharField(max_length=500, blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ('-created_at',)
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(expected_return_date__gt=F('start_date')),
+                name='borrow_request_return_after_start',
+            ),
+            models.UniqueConstraint(
+                fields=('resource', 'borrower'),
+                condition=Q(status__in=(
+                    'pending',
+                    'approved',
+                    'active',
+                    'return_requested',
+                    'overdue',
+                )),
+                name='unique_open_borrow_request',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.borrower} requests {self.resource}'
+
+
 class Favorite(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

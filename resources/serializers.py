@@ -2,7 +2,9 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
 
-from .models import Category, Resource, ResourceImage
+from django.utils import timezone
+
+from .models import BorrowRequest, Category, Resource, ResourceImage
 from .validators import validate_approximate_location
 
 
@@ -126,6 +128,7 @@ class ResourceSerializer(serializers.ModelSerializer):
     )
     distance_km = serializers.SerializerMethodField()
     is_favorite = serializers.SerializerMethodField()
+    is_owner = serializers.SerializerMethodField()
     minimum_lending_days = NullableDurationField(
         min_value=1,
         max_value=32767,
@@ -155,6 +158,7 @@ class ResourceSerializer(serializers.ModelSerializer):
             'longitude',
             'distance_km',
             'is_favorite',
+            'is_owner',
             'minimum_lending_days',
             'maximum_lending_days',
             'images',
@@ -206,3 +210,107 @@ class ResourceSerializer(serializers.ModelSerializer):
             and user.is_authenticated
             and resource.favorites.filter(user=user).exists()
         )
+
+    def get_is_owner(self, resource):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        return bool(user and user.is_authenticated and resource.owner_id == user.pk)
+
+
+class BorrowRequestSerializer(serializers.ModelSerializer):
+    resource_id = serializers.PrimaryKeyRelatedField(
+        source='resource',
+        queryset=Resource.objects.select_related('owner', 'category').prefetch_related('images'),
+        write_only=True,
+    )
+    resource = ResourceSerializer(read_only=True)
+    borrower = ResourceOwnerSerializer(read_only=True)
+    lender = ResourceOwnerSerializer(source='resource.owner', read_only=True)
+    viewer_is_borrower = serializers.SerializerMethodField()
+    viewer_is_lender = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BorrowRequest
+        fields = (
+            'id',
+            'resource',
+            'resource_id',
+            'borrower',
+            'lender',
+            'viewer_is_borrower',
+            'viewer_is_lender',
+            'start_date',
+            'expected_return_date',
+            'message',
+            'purpose',
+            'status',
+            'created_at',
+            'updated_at',
+        )
+        read_only_fields = ('id', 'borrower', 'status', 'created_at', 'updated_at')
+
+    def get_viewer_is_borrower(self, borrow_request):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        return bool(user and user.is_authenticated and borrow_request.borrower_id == user.pk)
+
+    def get_viewer_is_lender(self, borrow_request):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        return bool(user and user.is_authenticated and borrow_request.resource.owner_id == user.pk)
+
+    def validate(self, attrs):
+        resource = attrs.get('resource')
+        start_date = attrs.get('start_date')
+        return_date = attrs.get('expected_return_date')
+        if not resource:
+            return attrs
+
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            raise serializers.ValidationError({'detail': 'Authentication is required.'})
+        if resource.owner_id == request.user.pk:
+            raise serializers.ValidationError({'resource_id': 'You cannot request your own resource.'})
+        if resource.availability_status != Resource.Availability.AVAILABLE:
+            raise serializers.ValidationError({'resource_id': 'This resource is not currently available.'})
+
+        if start_date and start_date < timezone.localdate():
+            raise serializers.ValidationError({'start_date': 'The start date cannot be in the past.'})
+
+        if start_date and return_date:
+            duration = (return_date - start_date).days
+            if duration < 1:
+                raise serializers.ValidationError({
+                    'expected_return_date': 'The expected return date must be after the start date.',
+                })
+            if resource.minimum_lending_days and duration < resource.minimum_lending_days:
+                raise serializers.ValidationError({
+                    'expected_return_date': (
+                        f'This resource must be borrowed for at least '
+                        f'{resource.minimum_lending_days} days.'
+                    ),
+                })
+            if resource.maximum_lending_days and duration > resource.maximum_lending_days:
+                raise serializers.ValidationError({
+                    'expected_return_date': (
+                        f'This resource can be borrowed for no more than '
+                        f'{resource.maximum_lending_days} days.'
+                    ),
+                })
+
+        open_statuses = (
+            BorrowRequest.Status.PENDING,
+            BorrowRequest.Status.APPROVED,
+            BorrowRequest.Status.ACTIVE,
+            BorrowRequest.Status.RETURN_REQUESTED,
+            BorrowRequest.Status.OVERDUE,
+        )
+        if BorrowRequest.objects.filter(
+            resource=resource,
+            borrower=request.user,
+            status__in=open_statuses,
+        ).exists():
+            raise serializers.ValidationError({
+                'resource_id': 'You already have an open request for this resource.',
+            })
+        return attrs
