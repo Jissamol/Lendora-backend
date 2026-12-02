@@ -320,11 +320,20 @@ class ResourceReview(models.Model):
 
 
 class ResourceReport(models.Model):
+    class Status(models.TextChoices):
+        OPEN = 'open', 'Open'
+        REVIEWED = 'reviewed', 'Reviewed'
+        RESOLVED = 'resolved', 'Resolved'
+        DISMISSED = 'dismissed', 'Dismissed'
+
     resource = models.ForeignKey(
         Resource,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
         related_name='reports',
+        blank=True,
+        null=True,
     )
+    resource_title = models.CharField(max_length=160, blank=True)
     reporter = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -332,6 +341,20 @@ class ResourceReport(models.Model):
     )
     reason = models.CharField(max_length=120)
     details = models.TextField(max_length=1000, blank=True)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.OPEN,
+    )
+    moderation_note = models.TextField(max_length=1000, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='reviewed_resource_reports',
+        blank=True,
+        null=True,
+    )
+    reviewed_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -344,4 +367,4 @@ class ResourceReport(models.Model):
         ]
 
     def __str__(self):
-        return f'Report for {self.resource}'
+        return f'Report for {self.resource_title or self.resource_id or "removed resource"}'

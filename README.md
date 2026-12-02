@@ -103,6 +103,30 @@ Peer reviews are tied to completed borrowing requests. Either the borrower or re
 
 Public profiles expose display names only, along with the average and total of visible reviews and recent written feedback. Resource details link to the lender's profile. Borrowers and lenders can submit their transaction review from completed request details. Signed-in users can report reviews; staff can review the report, hide inappropriate feedback from profiles, restore it, or remove it. Staff moderation is also available in Django admin.
 
+## Community administration
+
+Community Admin APIs require an authenticated Django staff or superuser account. Regular members receive `403 Forbidden`. The React admin dashboard reads live counts and trends from PostgreSQL; account status changes, resource/category management, report moderation, dispute decisions, and review moderation are recorded in the admin activity log.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/dashboard/` | Live platform counts, 12-month trends, and popular categories |
+| `GET` | `/api/admin/users/` | Search and filter accounts by `search`, `role`, and `status` |
+| `GET` | `/api/admin/users/{id}/` | View account activity and related borrowing/resource details |
+| `POST` | `/api/admin/users/{id}/suspend/` | Suspend an account (`reason` optional); the last active admin and self-suspension are blocked |
+| `POST` | `/api/admin/users/{id}/reactivate/` | Reactivate an account |
+| `GET`, `PATCH` | `/api/admin/resource-reports/`, `/api/admin/resource-reports/{id}/` | Review listing reports and update status or moderation note; report history is retained if a listing is removed |
+| `GET`, `PATCH` | `/api/admin/disputes/`, `/api/admin/disputes/{id}/` | Review condition/damage disputes and record a resolution |
+| `GET` | `/api/admin/activity/` | View paginated administrative audit history |
+
+Borrowing participants can report a condition or damage issue at `GET`/`POST /api/borrow-requests/{id}/disputes/`. Only the borrower or resource owner can access a transaction's reports, and each participant may submit one report per transaction. Categories expose `resource_count`; deleting a category that is still in use is rejected. Existing admin resource and review-moderation pages are linked from the dashboard.
+
+Apply the community-admin and report-moderation migrations, then run its focused tests:
+
+```powershell
+.\env\Scripts\python.exe manage.py migrate
+.\env\Scripts\python.exe manage.py test community_admin resources
+```
+
 ## AI resource features
 
 AI assistance is optional and never publishes generated content automatically. Configure `GEMINI_API_KEY` in the backend `.env` to enable Gemini image analysis, description drafting, and borrowing-intent extraction. The key stays on the server. When Gemini is configured, an image submitted for analysis is sent to Google; users are informed in the resource form before choosing the feature. Without a key or when the provider is unavailable, image analysis returns a manual-entry message, descriptions use a factual editable template, and borrowing intent uses rule-based extraction.

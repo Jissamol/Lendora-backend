@@ -209,9 +209,12 @@ class BorrowRequestDetailView(generics.RetrieveAPIView):
     queryset = request_queryset()
 
     def get_queryset(self):
-        queryset = self.queryset.filter(
-            Q(borrower=self.request.user) | Q(resource__owner=self.request.user),
-        )
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            queryset = self.queryset
+        else:
+            queryset = self.queryset.filter(
+                Q(borrower=self.request.user) | Q(resource__owner=self.request.user),
+            )
         refresh_request_statuses(queryset)
         return queryset
 

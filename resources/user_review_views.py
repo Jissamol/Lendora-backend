@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 
 from notifications.models import Notification
 from notifications.services import create_notification
+from community_admin.services import record_admin_action
 
 from .models import BorrowRequest, UserReview, UserReviewReport
 from .user_review_serializers import (
@@ -171,6 +172,17 @@ class AdminUserReviewReportStatusView(generics.UpdateAPIView):
     permission_classes = (IsAdminUser,)
     queryset = UserReviewReport.objects.all()
 
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            report = serializer.save()
+            record_admin_action(
+                self.request.user,
+                'member_review_report.update',
+                'user_review_report',
+                report.pk,
+                f'Updated member review report #{report.pk} to {report.status}.',
+            )
+
 
 class AdminUserReviewModerationView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = AdminUserReviewModerationSerializer
@@ -183,4 +195,23 @@ class AdminUserReviewModerationView(generics.RetrieveUpdateDestroyAPIView):
     )
 
     def perform_update(self, serializer):
-        serializer.save(moderator=self.request.user, moderated_at=timezone.now())
+        with transaction.atomic():
+            review = serializer.save(moderator=self.request.user, moderated_at=timezone.now())
+            record_admin_action(
+                self.request.user,
+                'member_review.moderate',
+                'user_review',
+                review.pk,
+                f'Moderated member review #{review.pk}.',
+            )
+
+    def perform_destroy(self, instance):
+        with transaction.atomic():
+            record_admin_action(
+                self.request.user,
+                'member_review.delete',
+                'user_review',
+                instance.pk,
+                f'Removed member review #{instance.pk}.',
+            )
+            instance.delete()

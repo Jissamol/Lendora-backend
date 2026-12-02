@@ -32,11 +32,15 @@ def validate_image_file(image):
 
 class CategorySerializer(serializers.ModelSerializer):
     image = serializers.ImageField(required=False, allow_null=True)
+    resource_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
-        fields = ('id', 'name', 'description', 'image', 'created_at')
-        read_only_fields = ('id', 'created_at')
+        fields = ('id', 'name', 'description', 'image', 'created_at', 'resource_count')
+        read_only_fields = ('id', 'created_at', 'resource_count')
+
+    def get_resource_count(self, category):
+        return getattr(category, 'resource_count', None)
 
     def validate_name(self, value):
         normalized = value.strip()

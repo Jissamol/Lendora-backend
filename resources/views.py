@@ -1,7 +1,7 @@
 import math
 
 from django.db import transaction
-from django.db.models import BooleanField, Exists, ExpressionWrapper, F, FloatField, OuterRef, Q, Value
+from django.db.models import BooleanField, Count, Exists, ExpressionWrapper, F, FloatField, OuterRef, Q, Value
 from django.db.models.functions import Cast, Cos, Lower, Power, Radians, Round, Sqrt
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status, viewsets
@@ -310,20 +310,82 @@ class ResourceDetailView(generics.RetrieveUpdateDestroyAPIView):
             existing_images.filter(pk__in=remove_image_ids).delete()
             for image_data in image_serializer.validated_data:
                 ResourceImage.objects.create(resource=resource, **image_data)
+            if is_admin(self.request.user):
+                from community_admin.services import record_admin_action
+
+                record_admin_action(
+                    self.request.user,
+                    'resource.update',
+                    'resource',
+                    resource.pk,
+                    f'Updated resource listing "{resource.title}".',
+                )
+
+    def perform_destroy(self, instance):
+        with transaction.atomic():
+            if is_admin(self.request.user):
+                from community_admin.services import record_admin_action
+
+                record_admin_action(
+                    self.request.user,
+                    'resource.delete',
+                    'resource',
+                    instance.pk,
+                    f'Removed resource listing "{instance.title}".',
+                )
+            instance.delete()
 
 
 class CategoryViewSet(viewsets.ModelViewSet):
-    queryset = Category.objects.all()
     serializer_class = CategorySerializer
     permission_classes = (IsAdminOrReadOnly,)
     pagination_class = None
+
+    def get_queryset(self):
+        return Category.objects.annotate(resource_count=Count('resources'))
+
+    def perform_create(self, serializer):
+        with transaction.atomic():
+            category = serializer.save()
+            from community_admin.services import record_admin_action
+
+            record_admin_action(
+                self.request.user,
+                'category.create',
+                'category',
+                category.pk,
+                f'Created category "{category.name}".',
+            )
+
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            category = serializer.save()
+            from community_admin.services import record_admin_action
+
+            record_admin_action(
+                self.request.user,
+                'category.update',
+                'category',
+                category.pk,
+                f'Updated category "{category.name}".',
+            )
 
     def perform_destroy(self, instance):
         if instance.resources.exists():
             raise ValidationError({
                 'detail': 'This category is in use by resources and cannot be deleted.',
             })
-        instance.delete()
+        from community_admin.services import record_admin_action
+
+        with transaction.atomic():
+            record_admin_action(
+                self.request.user,
+                'category.delete',
+                'category',
+                instance.pk,
+                f'Deleted category "{instance.name}".',
+            )
+            instance.delete()
 
 
 class ResourceImageListCreateView(APIView):

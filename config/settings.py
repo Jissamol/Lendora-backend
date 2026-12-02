@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     'resources',
     'notifications',
     'ai_assistant',
+    'community_admin',
 ]
 
 MIDDLEWARE = [

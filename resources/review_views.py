@@ -67,7 +67,11 @@ class ResourceReportCreateView(generics.CreateAPIView):
         admins = User.objects.filter(is_staff=True).exclude(pk=self.request.user.pk)
         try:
             with transaction.atomic():
-                report = serializer.save(resource=resource, reporter=self.request.user)
+                report = serializer.save(
+                    resource=resource,
+                    resource_title=resource.title,
+                    reporter=self.request.user,
+                )
                 for admin in admins:
                     create_notification(
                         user=admin,

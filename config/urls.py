@@ -22,6 +22,7 @@ from django.urls import include, path
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/', include('accounts.urls')),
+    path('api/', include('community_admin.urls')),
     path('api/', include('resources.urls')),
     path('api/notifications/', include('notifications.urls')),
     path('api/ai/', include('ai_assistant.urls')),
