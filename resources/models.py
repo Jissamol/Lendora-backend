@@ -152,6 +152,101 @@ class BorrowRequest(models.Model):
         return f'{self.borrower} requests {self.resource}'
 
 
+class UserReview(models.Model):
+    borrow_request = models.ForeignKey(
+        BorrowRequest,
+        on_delete=models.CASCADE,
+        related_name='participant_reviews',
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='given_reviews',
+    )
+    reviewee = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='received_reviews',
+    )
+    rating = models.PositiveSmallIntegerField()
+    comment = models.TextField(max_length=2000, blank=True)
+    is_visible = models.BooleanField(default=True)
+    moderation_note = models.CharField(max_length=500, blank=True)
+    moderator = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='moderated_user_reviews',
+        blank=True,
+        null=True,
+    )
+    moderated_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('-created_at', '-pk')
+        constraints = [
+            models.UniqueConstraint(
+                fields=('borrow_request', 'reviewer'),
+                name='unique_participant_review_per_request',
+            ),
+            models.CheckConstraint(
+                condition=Q(rating__gte=1, rating__lte=5),
+                name='participant_review_rating_range',
+            ),
+            models.CheckConstraint(
+                condition=~Q(reviewer=F('reviewee')),
+                name='participant_review_not_self',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=('reviewee', 'is_visible', '-created_at'),
+                name='user_review_profile_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.rating}-star review of {self.reviewee}'
+
+
+class UserReviewReport(models.Model):
+    class Status(models.TextChoices):
+        OPEN = 'open', 'Open'
+        REVIEWED = 'reviewed', 'Reviewed'
+        RESOLVED = 'resolved', 'Resolved'
+
+    review = models.ForeignKey(
+        UserReview,
+        on_delete=models.CASCADE,
+        related_name='reports',
+    )
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='user_review_reports',
+    )
+    reason = models.CharField(max_length=160)
+    details = models.TextField(max_length=1000, blank=True)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.OPEN,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('-created_at', '-pk')
+        constraints = [
+            models.UniqueConstraint(
+                fields=('review', 'reporter'),
+                name='unique_review_report_per_user',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Report for review {self.review_id}'
+
+
 class Favorite(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

@@ -17,6 +17,7 @@ class Notification(models.Model):
         UPCOMING_RETURN = 'upcoming_return', 'Upcoming return date'
         OVERDUE_RESOURCE = 'overdue_resource', 'Overdue resource'
         NEW_REVIEW = 'new_review', 'New review received'
+        REVIEW_REPORTED = 'review_reported', 'Review reported'
         RESOURCE_REPORTED = 'resource_reported', 'Resource listing reported'
 
     user = models.ForeignKey(

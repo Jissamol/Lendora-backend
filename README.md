@@ -88,9 +88,24 @@ Run the idempotent reminder job once daily to send upcoming-return notices and r
 
 Schedule this command daily using Windows Task Scheduler or the deployment platform's scheduler. It creates reminders for both borrower and lender and uses per-recipient deduplication keys, so retrying the command does not create duplicates. The React dashboard polls the authenticated notification API every 30 seconds; the full notification page supports reading, deleting, and pagination.
 
+## Member reviews and ratings
+
+Peer reviews are tied to completed borrowing requests. Either the borrower or resource owner may submit one 1–5 star review of the other participant per completed request. The API derives reviewer and reviewee from the authenticated user and request; users cannot edit or delete submitted reviews.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET`, `POST` | `/api/borrow-requests/{id}/reviews/` | View transaction reviews or submit a participant review |
+| `GET` | `/api/profiles/{user_id}/reviews/` | Read a public rating summary and up to 10 recent visible reviews |
+| `POST` | `/api/user-reviews/{review_id}/reports/` | Report a member review |
+| `GET` | `/api/admin/review-reports/` | List review reports as staff |
+| `PATCH` | `/api/admin/review-reports/{id}/` | Update a report status as staff |
+| `GET`, `PATCH`, `DELETE` | `/api/admin/user-reviews/{id}/` | Review, hide/restore, or remove feedback as staff |
+
+Public profiles expose display names only, along with the average and total of visible reviews and recent written feedback. Resource details link to the lender's profile. Borrowers and lenders can submit their transaction review from completed request details. Signed-in users can report reviews; staff can review the report, hide inappropriate feedback from profiles, restore it, or remove it. Staff moderation is also available in Django admin.
+
 ## API checks
 
-Run the account-location, resource, borrowing, notification, review/report, geographic filtering, validation, upload, and category tests with:
+Run the account-location, resource, borrowing, notification, peer-review, review-report/moderation, geographic filtering, validation, upload, and category tests with:
 
 ```powershell
 .\env\Scripts\python.exe manage.py test accounts resources notifications

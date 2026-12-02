@@ -18,12 +18,50 @@ from .borrowing_views import (
     IncomingBorrowRequestListView,
 )
 from .review_views import ResourceReportCreateView, ResourceReviewListCreateView
+from .user_review_views import (
+    AdminUserReviewModerationView,
+    AdminUserReviewReportListView,
+    AdminUserReviewReportStatusView,
+    BorrowRequestReviewView,
+    UserReviewProfileView,
+    UserReviewReportCreateView,
+)
 
 
 router = DefaultRouter()
 router.register('categories', CategoryViewSet, basename='category')
 
 urlpatterns = [
+    path(
+        'admin/review-reports/',
+        AdminUserReviewReportListView.as_view(),
+        name='admin-review-reports',
+    ),
+    path(
+        'admin/review-reports/<int:pk>/',
+        AdminUserReviewReportStatusView.as_view(),
+        name='admin-review-report-status',
+    ),
+    path(
+        'admin/user-reviews/<int:pk>/',
+        AdminUserReviewModerationView.as_view(),
+        name='admin-user-review-moderation',
+    ),
+    path(
+        'profiles/<int:user_id>/reviews/',
+        UserReviewProfileView.as_view(),
+        name='user-review-profile',
+    ),
+    path(
+        'user-reviews/<int:review_id>/reports/',
+        UserReviewReportCreateView.as_view(),
+        name='user-review-report',
+    ),
+    path(
+        'borrow-requests/<int:request_id>/reviews/',
+        BorrowRequestReviewView.as_view(),
+        name='borrow-request-reviews',
+    ),
     path(
         'borrow-requests/',
         BorrowRequestListCreateView.as_view(),

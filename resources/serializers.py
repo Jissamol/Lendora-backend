@@ -105,6 +105,7 @@ class PrivateCoordinateField(serializers.DecimalField):
 
 class ResourceSerializer(serializers.ModelSerializer):
     owner = ResourceOwnerSerializer(read_only=True)
+    owner_profile_id = serializers.IntegerField(source='owner_id', read_only=True)
     category = CategorySerializer(read_only=True)
     category_id = serializers.PrimaryKeyRelatedField(
         source='category',
@@ -151,6 +152,7 @@ class ResourceSerializer(serializers.ModelSerializer):
         fields = (
             'id',
             'owner',
+            'owner_profile_id',
             'title',
             'description',
             'category',
@@ -250,6 +252,8 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
     resource = ResourceSerializer(read_only=True)
     borrower = ResourceOwnerSerializer(read_only=True)
     lender = ResourceOwnerSerializer(source='resource.owner', read_only=True)
+    borrower_profile_id = serializers.IntegerField(source='borrower_id', read_only=True)
+    lender_profile_id = serializers.IntegerField(source='resource.owner_id', read_only=True)
     viewer_is_borrower = serializers.SerializerMethodField()
     viewer_is_lender = serializers.SerializerMethodField()
 
@@ -260,7 +264,9 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
             'resource',
             'resource_id',
             'borrower',
+            'borrower_profile_id',
             'lender',
+            'lender_profile_id',
             'viewer_is_borrower',
             'viewer_is_lender',
             'start_date',
