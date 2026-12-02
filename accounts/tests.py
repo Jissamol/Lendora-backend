@@ -168,3 +168,59 @@ class SignupApiTests(APITestCase):
             format='json',
         )
         self.assertEqual(logout_response.status_code, status.HTTP_204_NO_CONTENT)
+
+
+class PreferredLocationApiTests(APITestCase):
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username='location@example.com',
+            email='location@example.com',
+            password='strong-password-123',
+        )
+        self.other_user = user_model.objects.create_user(
+            username='other-location@example.com',
+            email='other-location@example.com',
+            password='strong-password-123',
+        )
+
+    def test_preferred_location_is_authenticated_and_private(self):
+        self.assertEqual(
+            self.client.get('/api/auth/location/').status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+        self.client.force_authenticate(self.user)
+        saved = self.client.put(
+            '/api/auth/location/',
+            {
+                'latitude': '10.012345',
+                'longitude': '76.012345',
+                'city': 'Kochi',
+                'state': 'Kerala',
+            },
+            format='json',
+        )
+
+        self.assertEqual(saved.status_code, status.HTTP_200_OK)
+        self.assertEqual(saved.data['latitude'], '10.012345')
+        self.assertEqual(saved.data['city'], 'Kochi')
+        self.client.force_authenticate(self.other_user)
+        other_location = self.client.get('/api/auth/location/')
+        self.assertIsNone(other_location.data['latitude'])
+        self.assertEqual(other_location.data['city'], '')
+
+    def test_preferred_location_requires_valid_coordinate_pairs(self):
+        self.client.force_authenticate(self.user)
+        missing_pair = self.client.put(
+            '/api/auth/location/',
+            {'latitude': '10.0', 'city': 'Kochi'},
+            format='json',
+        )
+        out_of_range = self.client.put(
+            '/api/auth/location/',
+            {'latitude': '91', 'longitude': '76'},
+            format='json',
+        )
+
+        self.assertEqual(missing_pair.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(out_of_range.status_code, status.HTTP_400_BAD_REQUEST)

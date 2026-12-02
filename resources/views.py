@@ -2,7 +2,7 @@ import math
 
 from django.db import transaction
 from django.db.models import BooleanField, Exists, ExpressionWrapper, F, FloatField, OuterRef, Q, Value
-from django.db.models.functions import Cast, Cos, Lower, Power, Radians, Sqrt
+from django.db.models.functions import Cast, Cos, Lower, Power, Radians, Round, Sqrt
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status, viewsets
 from rest_framework.exceptions import NotFound, ValidationError
@@ -64,7 +64,17 @@ def apply_resource_filters(request, queryset):
 
     location = request.query_params.get('location', '').strip()
     if location:
-        queryset = queryset.filter(location__icontains=location)
+        queryset = queryset.filter(
+            Q(location__icontains=location)
+            | Q(city__icontains=location)
+            | Q(state__icontains=location)
+        )
+    city = request.query_params.get('city', '').strip()
+    if city:
+        queryset = queryset.filter(city__icontains=city)
+    state = request.query_params.get('state', '').strip()
+    if state:
+        queryset = queryset.filter(state__icontains=state)
 
     raw_latitude = request.query_params.get('latitude')
     raw_longitude = request.query_params.get('longitude')
@@ -86,8 +96,8 @@ def apply_resource_filters(request, queryset):
         ):
             raise ValidationError({'location': 'Latitude or longitude is outside its valid range.'})
 
-        resource_latitude = Cast(F('latitude'), FloatField())
-        resource_longitude = Cast(F('longitude'), FloatField())
+        resource_latitude = Cast(Round(F('latitude'), precision=2), FloatField())
+        resource_longitude = Cast(Round(F('longitude'), precision=2), FloatField())
         north_south_km = (resource_latitude - Value(latitude)) * Value(111.32)
         east_west_km = (
             (resource_longitude - Value(longitude))
@@ -100,7 +110,7 @@ def apply_resource_filters(request, queryset):
         )
 
     raw_distance = request.query_params.get('distance_km')
-    if raw_distance:
+    if raw_distance is not None and raw_distance != '':
         try:
             distance_km = float(raw_distance)
         except (TypeError, ValueError):
@@ -109,6 +119,29 @@ def apply_resource_filters(request, queryset):
             raise ValidationError({'distance_km': 'Distance must be greater than 0 and no more than 500 km.'})
         if not has_origin:
             raise ValidationError({'distance_km': 'Provide latitude and longitude to filter by distance.'})
+        # Public distances use two-decimal map coordinates, so pad the candidate
+        # box to include resources whose rounded pin lies within the requested radius.
+        search_radius = distance_km + 1.5
+        latitude_delta = search_radius / 111.32
+        queryset = queryset.filter(
+            latitude__gte=max(-90, latitude - latitude_delta),
+            latitude__lte=min(90, latitude + latitude_delta),
+        )
+        cosine = abs(math.cos(math.radians(latitude)))
+        if cosine > 0.0001:
+            longitude_delta = min(180, search_radius / (111.32 * cosine))
+            west = longitude - longitude_delta
+            east = longitude + longitude_delta
+            if west < -180:
+                queryset = queryset.filter(
+                    Q(longitude__gte=west + 360) | Q(longitude__lte=east)
+                )
+            elif east > 180:
+                queryset = queryset.filter(
+                    Q(longitude__gte=west) | Q(longitude__lte=east - 360)
+                )
+            else:
+                queryset = queryset.filter(longitude__range=(west, east))
         queryset = queryset.filter(distance_km__lte=distance_km)
 
     sort = request.query_params.get('sort', 'recent')

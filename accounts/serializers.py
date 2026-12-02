@@ -56,3 +56,43 @@ class LoginSerializer(TokenObtainPairSerializer):
         data['access_token'] = data['access']
         data['refresh_token'] = data['refresh']
         return data
+
+
+class PreferredLocationSerializer(serializers.ModelSerializer):
+    latitude = serializers.DecimalField(
+        source='preferred_latitude',
+        max_digits=9,
+        decimal_places=6,
+        min_value=-90,
+        max_value=90,
+        required=False,
+        allow_null=True,
+    )
+    longitude = serializers.DecimalField(
+        source='preferred_longitude',
+        max_digits=9,
+        decimal_places=6,
+        min_value=-180,
+        max_value=180,
+        required=False,
+        allow_null=True,
+    )
+    city = serializers.CharField(source='preferred_city', max_length=100, required=False, allow_blank=True)
+    state = serializers.CharField(source='preferred_state', max_length=100, required=False, allow_blank=True)
+
+    class Meta:
+        model = User
+        fields = ('latitude', 'longitude', 'city', 'state')
+
+    def validate(self, attrs):
+        latitude = attrs.get('preferred_latitude', self.instance.preferred_latitude)
+        longitude = attrs.get('preferred_longitude', self.instance.preferred_longitude)
+        if (latitude is None) != (longitude is None):
+            raise serializers.ValidationError({
+                'latitude': 'Provide both coordinates or clear both coordinates.',
+            })
+        if 'preferred_city' in attrs:
+            attrs['preferred_city'] = attrs['preferred_city'].strip()
+        if 'preferred_state' in attrs:
+            attrs['preferred_state'] = attrs['preferred_state'].strip()
+        return attrs

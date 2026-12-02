@@ -19,6 +19,8 @@ Accounts use the custom `accounts.User` model with unique email addresses and a 
 
 The authentication API is available at `/api/auth/signup/` and `/api/auth/login/`. Lenders, borrowers, and administrators are sent to their own dashboards after signing in.
 
+Signed-in users can read or update their own saved discovery location at `GET`, `PUT`, or `PATCH /api/auth/location/`. The private response contains `latitude`, `longitude`, `city`, and `state`; no other account can read it. Location is optional and is never needed to browse resources.
+
 ## Resource management API
 
 Resource endpoints use the existing JWT authentication (`Authorization: Bearer <access-token>`). Browsing resources and listing categories are public; creating a resource requires authentication. Members can update or delete their own resources, while staff administrators can manage all resources and categories. Regular members see available resources and their own listings; `/api/resources/my-resources/` always returns only the authenticated member's listings.
@@ -35,11 +37,15 @@ Resource endpoints use the existing JWT authentication (`Authorization: Bearer <
 | `GET`, `POST` | `/api/categories/` | List categories or create one as an admin |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/categories/{id}/` | Manage a category as an admin |
 
-Resource list endpoints are paginated (`count`, `next`, `previous`, `results`; 12 per page). Combine `search`, `category` (category ID), `condition`, `availability`, and `location` query parameters. Search is partial and case-insensitive across title, description, and category text. `sort` accepts `recent`, `oldest`, `alphabetical`, or `nearest`. Nearest sorting and `distance_km` filtering (greater than 0 and up to 500 km) require both `latitude` and `longitude` query parameters. Resource coordinates are optional, are used for approximate distance only, and are hidden from anyone except the resource owner and administrators. Use neighborhood-center coordinates, never a home address.
+Resource list endpoints are paginated (`count`, `next`, `previous`, `results`; 12 per page). Combine `search`, `category` (category ID), `condition`, `availability`, `location`, `city`, and `state` query parameters. Search is partial and case-insensitive across title, description, and category text. `sort` accepts `recent`, `oldest`, `alphabetical`, or `nearest`. Nearest sorting and `distance_km` filtering (greater than 0 and up to 500 km) require both `latitude` and `longitude` query parameters. The database applies a coordinate bounding box before the distance expression for radius searches. Resource coordinates are optional and used for approximate distance only. Exact `latitude` and `longitude` fields are hidden from anyone except the resource owner and administrators; public `map_latitude`, `map_longitude`, and discovery distance calculations use coordinates rounded to two decimal places. Use neighborhood-center coordinates, never a home address.
 
-Public `location` values are approximate neighborhood/town names; the API rejects common street-address, unit, and postal-code formats. Lender responses include a display name only; email and user IDs are not exposed. Image uploads use multipart form data, the repeated `images` field, and accept JPEG, PNG, or WebP up to 5 MB each (maximum 8 images per resource). The API validates image contents, not only file extensions. Local development serves uploaded files from `/media/`; configure durable media storage or a media proxy before production deployment.
+Public `location` values are approximate neighborhood/town names; the API rejects common street-address, unit, and postal-code formats. Resources also support optional `city` and `state` fields. Lender responses include a display name only; email and user IDs are not exposed. Image uploads use multipart form data, the repeated `images` field, and accept JPEG, PNG, or WebP up to 5 MB each (maximum 8 images per resource). The API validates image contents, not only file extensions. Local development serves uploaded files from `/media/`; configure durable media storage or a media proxy before production deployment.
 
 Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner. Favorites are private to the signed-in account and can be saved only for currently available resources.
+
+## Location discovery
+
+The resource browser provides list/map views using Leaflet and OpenStreetMap tiles. It uses public rounded map coordinates; missing coordinates simply omit a listing's marker while keeping its list card. Users can choose a point on the map, enter coordinates, or explicitly grant browser geolocation. Only authenticated users can save a preferred location, and the saved value is private to that account. No geocoding service is called; the app therefore makes no Nominatim requests. Map tile attribution is shown in the UI; production deployments should review the OpenStreetMap tile usage policy and use a suitable tile provider for expected traffic.
 
 ## Borrow request API
 
@@ -62,10 +68,10 @@ The status flow is `pending` → `approved` or `rejected`/`cancelled`; approved 
 
 ## API checks
 
-Run the resource and borrow-request authorization, workflow, filtering, validation, upload, and category tests with:
+Run the account-location, resource and borrow-request authorization, workflow, geographic filtering, validation, upload, and category tests with:
 
 ```powershell
-.\env\Scripts\python.exe manage.py test resources
+.\env\Scripts\python.exe manage.py test accounts resources
 ```
 
 In Postman, sign in at `/api/auth/login/`, copy the `access` token to the Bearer Token authorization tab, and try the endpoints above. Verify borrowing with separate lender and borrower accounts. Use `multipart/form-data` for resource creation with images and use a separate `images` form field for each file.

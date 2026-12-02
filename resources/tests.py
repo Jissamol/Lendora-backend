@@ -149,6 +149,8 @@ class ResourceApiTests(APITestCase):
     def test_owner_coordinates_are_private_and_public_location_is_approximate(self):
         self.resource.latitude = '10.012345'
         self.resource.longitude = '76.012345'
+        self.resource.city = 'Kochi'
+        self.resource.state = 'Kerala'
         self.resource.save()
 
         self.client.force_authenticate(self.other_user)
@@ -158,6 +160,10 @@ class ResourceApiTests(APITestCase):
 
         self.assertIsNone(public_response.data['latitude'])
         self.assertIsNone(public_response.data['longitude'])
+        self.assertEqual(public_response.data['map_latitude'], 10.01)
+        self.assertEqual(public_response.data['map_longitude'], 76.01)
+        self.assertEqual(public_response.data['city'], 'Kochi')
+        self.assertEqual(public_response.data['state'], 'Kerala')
         self.assertEqual(owner_response.data['latitude'], '10.012345')
         self.assertEqual(owner_response.data['longitude'], '76.012345')
 
@@ -183,6 +189,17 @@ class ResourceApiTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['count'], 1)
+
+    def test_location_filter_matches_city_and_state(self):
+        self.resource.city = 'Kochi'
+        self.resource.state = 'Kerala'
+        self.resource.save()
+
+        response = self.client.get('/api/resources/?city=kochi&state=KERALA')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['city'], 'Kochi')
 
     def test_nearest_sort_and_distance_filter_use_private_coordinates(self):
         self.resource.latitude = '10.000000'
@@ -215,6 +232,50 @@ class ResourceApiTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('sort', response.data)
+
+    def test_one_kilometer_radius_uses_database_filtering(self):
+        self.resource.latitude = '10.000000'
+        self.resource.longitude = '76.000000'
+        self.resource.save()
+        nearby = Resource.objects.create(
+            owner=self.owner,
+            title='Nearby item',
+            description='Within one kilometer.',
+            category=self.category,
+            condition=Resource.Condition.GOOD,
+            location='Kochi',
+            latitude='10.003000',
+            longitude='76.000000',
+        )
+        Resource.objects.create(
+            owner=self.owner,
+            title='Distant item',
+            description='Outside one kilometer.',
+            category=self.category,
+            condition=Resource.Condition.GOOD,
+            location='Kochi',
+            latitude='10.020000',
+            longitude='76.000000',
+        )
+
+        response = self.client.get(
+            '/api/resources/?latitude=10&longitude=76&distance_km=1&sort=nearest',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 2)
+        self.assertEqual(
+            {item['id'] for item in response.data['results']},
+            {self.resource.pk, nearby.pk},
+        )
+
+    def test_zero_distance_radius_is_rejected(self):
+        response = self.client.get(
+            '/api/resources/?latitude=10&longitude=76&distance_km=0',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('distance_km', response.data)
 
     def test_resource_location_rejects_street_addresses_and_postal_codes(self):
         self.client.force_authenticate(self.owner)

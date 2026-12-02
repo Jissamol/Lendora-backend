@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .serializers import LoginSerializer, SignupSerializer
+from .serializers import LoginSerializer, PreferredLocationSerializer, SignupSerializer
 
 
 class SignupView(generics.CreateAPIView):
@@ -29,6 +29,26 @@ class MeView(APIView):
             'email': user.email,
             'role': role,
         })
+
+
+class PreferredLocationView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        serializer = PreferredLocationSerializer(request.user)
+        return Response(serializer.data)
+
+    def put(self, request):
+        serializer = PreferredLocationSerializer(request.user, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def patch(self, request):
+        serializer = PreferredLocationSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
 
 
 class LogoutView(APIView):
