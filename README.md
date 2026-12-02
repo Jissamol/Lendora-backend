@@ -27,22 +27,45 @@ Resource endpoints use the existing JWT authentication (`Authorization: Bearer <
 | --- | --- | --- |
 | `GET`, `POST` | `/api/resources/` | Browse resources or create one |
 | `GET` | `/api/resources/my-resources/` | List the signed-in member's resources |
+| `GET` | `/api/resources/favorites/` | List the signed-in member's available favorites |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/resources/{id}/` | Read or manage a resource |
+| `POST`, `DELETE` | `/api/resources/{id}/favorite/` | Save or remove a favorite |
 | `GET`, `POST` | `/api/resources/{id}/images/` | List or upload resource images |
 | `DELETE` | `/api/resources/{id}/images/{image_id}/` | Remove a resource image |
 | `GET`, `POST` | `/api/categories/` | List categories or create one as an admin |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/categories/{id}/` | Manage a category as an admin |
 
-Resource list endpoints are paginated (`count`, `next`, `previous`, `results`; 12 per page). Use `search`, `category` (category ID), `condition`, and `availability` query parameters to filter. Image uploads use multipart form data, the repeated `images` field, and accept JPEG, PNG, or WebP up to 5 MB each (maximum 8 images per resource). The API validates image contents, not only file extensions. Local development serves uploaded files from `/media/`; configure durable media storage or a media proxy before production deployment.
+Resource list endpoints are paginated (`count`, `next`, `previous`, `results`; 12 per page). Combine `search`, `category` (category ID), `condition`, `availability`, and `location` query parameters. Search is partial and case-insensitive across title, description, and category text. `sort` accepts `recent`, `oldest`, `alphabetical`, or `nearest`. Nearest sorting and `distance_km` filtering (greater than 0 and up to 500 km) require both `latitude` and `longitude` query parameters. Resource coordinates are optional, are used for approximate distance only, and are hidden from anyone except the resource owner and administrators. Use neighborhood-center coordinates, never a home address.
 
-Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner.
+Public `location` values are approximate neighborhood/town names; the API rejects common street-address, unit, and postal-code formats. Lender responses include a display name only; email and user IDs are not exposed. Image uploads use multipart form data, the repeated `images` field, and accept JPEG, PNG, or WebP up to 5 MB each (maximum 8 images per resource). The API validates image contents, not only file extensions. Local development serves uploaded files from `/media/`; configure durable media storage or a media proxy before production deployment.
+
+Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner. Favorites are private to the signed-in account and can be saved only for currently available resources.
+
+## Borrow request API
+
+Borrowing requests use the same JWT bearer authentication. The API assigns the borrower from the signed-in account; submitted borrower IDs are ignored. Request details are visible only to the borrower and the resource owner. Public profile data in these responses is limited to display names.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET`, `POST` | `/api/borrow-requests/` | List the signed-in borrower's requests or create a request |
+| `GET` | `/api/borrow-requests/incoming/` | List requests for resources owned by the signed-in lender |
+| `GET` | `/api/borrow-requests/{id}/` | Read a request as its borrower or lender |
+| `POST` | `/api/borrow-requests/{id}/approve/` | Approve a pending request as the resource owner |
+| `POST` | `/api/borrow-requests/{id}/reject/` | Reject a pending request as the resource owner |
+| `POST` | `/api/borrow-requests/{id}/cancel/` | Cancel a pending request as its borrower |
+| `POST` | `/api/borrow-requests/{id}/return/` | Ask the lender to confirm an active or overdue loan return |
+| `POST` | `/api/borrow-requests/{id}/complete/` | Complete a return-requested loan as the resource owner |
+
+Create requests with JSON fields `resource_id`, `start_date` (`YYYY-MM-DD`), `expected_return_date` (`YYYY-MM-DD`), `message`, and optional `purpose`. Dates must be valid, start today or later, and respect the resource's lending-duration limits. Requests for one's own resources, unavailable resources, or a duplicate open request are rejected. The borrower and lender dashboard list endpoints support pagination and `group=open`, `group=loans`, or `group=history`.
+
+The status flow is `pending` → `approved` or `rejected`/`cancelled`; approved requests become `active` on or after their start date, and active requests become `overdue` after the expected return date. The borrower can request a return from active/overdue, and the lender completes it. Request reads apply the date-based active/overdue transitions. Approval locks the resource row in a database transaction and rejects intersecting approved/active booking dates with HTTP 409, preventing simultaneous approvals for overlapping periods. The resource availability changes to `borrowed` for active loans and returns to `available` after a confirmed return.
 
 ## API checks
 
-Run the resource authorization, filtering, validation, upload, and category tests with:
+Run the resource and borrow-request authorization, workflow, filtering, validation, upload, and category tests with:
 
 ```powershell
 .\env\Scripts\python.exe manage.py test resources
 ```
 
-In Postman, sign in at `/api/auth/login/`, copy the `access` token to the Bearer Token authorization tab, and try the endpoints above. Use `multipart/form-data` for resource creation with images and use a separate `images` form field for each file.
+In Postman, sign in at `/api/auth/login/`, copy the `access` token to the Bearer Token authorization tab, and try the endpoints above. Verify borrowing with separate lender and borrower accounts. Use `multipart/form-data` for resource creation with images and use a separate `images` form field for each file.
