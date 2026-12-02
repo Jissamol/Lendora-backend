@@ -6,7 +6,7 @@
    CREATE DATABASE db_lendora;
    ```
 
-2. Copy `.env.example` to `.env` and set `DB_PASSWORD` to the password for your PostgreSQL user.
+2. Set `DB_PASSWORD` in the local, git-ignored `.env` file.
 3. Install dependencies, apply migrations (including the resource tables), and start Django:
 
    ```powershell
@@ -14,6 +14,16 @@
    .\env\Scripts\python.exe manage.py migrate
    .\env\Scripts\python.exe manage.py runserver
    ```
+
+The local `.env` file contains the development settings. Development defaults to `DEBUG=True`, localhost hosts, and a process-generated signing key when `DJANGO_SECRET_KEY` is blank. Use stable local keys if you need sessions or tokens to survive a restart.
+
+## Production settings
+
+Set `DJANGO_ENV=production` and `DJANGO_DEBUG=false`. Production startup requires separate, randomly generated `DJANGO_SECRET_KEY` and `JWT_SIGNING_KEY` values (at least 50 characters each), explicit `DJANGO_ALLOWED_HOSTS`, PostgreSQL connection settings, S3-compatible media storage, and encrypted SMTP settings. CORS and CSRF trusted origins must use explicit HTTPS origins. Production redirects to HTTPS, enables secure cookies/HSTS, requires PostgreSQL TLS, and serves collected static assets with WhiteNoise.
+
+For managed PostgreSQL, set `DATABASE_URL` to a PostgreSQL connection URL; otherwise provide `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_HOST`. Set `DB_CONN_MAX_AGE` to tune persistent connections. Production sets `MEDIA_STORAGE=s3` plus bucket, HTTPS endpoint, region, and access credentials; uploads use private objects and one-hour signed URLs. The old hardcoded Django/JWT signing key has been removed; tokens signed with it are no longer valid. Users must sign in again after deployment with the new secrets.
+
+See the root [deployment guide](../docs/deployment.md) for provider setup, key generation, static/media storage, release migrations, and the production checklist. Do not use local ephemeral storage for uploaded resource images.
 
 Accounts use the custom `accounts.User` model with unique email addresses and a borrower or lender role. Create an administrator with `.\env\Scripts\python.exe manage.py createsuperuser`. Administrators cannot register through public signup. They sign in through `/api/auth/login/` and open the admin dashboard. Django's `/admin/` site remains available to superusers.
 
@@ -148,7 +158,7 @@ Resource tags are optional, editable comma-separated values (up to 12, 40 charac
 Run the account-location, resource, borrowing, notification, peer-review, AI, review-report/moderation, geographic filtering, validation, upload, and category tests with:
 
 ```powershell
-.\env\Scripts\python.exe manage.py test accounts resources notifications ai_assistant
+.\env\Scripts\python.exe manage.py test accounts resources notifications ai_assistant community_admin
 ```
 
 In Postman, sign in at `/api/auth/login/`, copy the `access` token to the Bearer Token authorization tab, and try the endpoints above. Verify borrowing with separate lender and borrower accounts. Use `multipart/form-data` for resource creation with images and use a separate `images` form field for each file.
