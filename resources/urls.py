@@ -17,6 +17,7 @@ from .borrowing_views import (
     BorrowRequestListCreateView,
     IncomingBorrowRequestListView,
 )
+from .review_views import ResourceReportCreateView, ResourceReviewListCreateView
 
 
 router = DefaultRouter()
@@ -44,6 +45,16 @@ urlpatterns = [
         name='borrow-request-detail',
     ),
     path('resources/', ResourceListCreateView.as_view(), name='resource-list'),
+    path(
+        'resources/<int:resource_id>/reviews/',
+        ResourceReviewListCreateView.as_view(),
+        name='resource-reviews',
+    ),
+    path(
+        'resources/<int:resource_id>/reports/',
+        ResourceReportCreateView.as_view(),
+        name='resource-report',
+    ),
     path('resources/favorites/', ResourceFavoritesListView.as_view(), name='resource-favorites'),
     path('resources/my-resources/', MyResourcesListView.as_view(), name='my-resources'),
     path(

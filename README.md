@@ -66,12 +66,34 @@ Create requests with JSON fields `resource_id`, `start_date` (`YYYY-MM-DD`), `ex
 
 The status flow is `pending` → `approved` or `rejected`/`cancelled`; approved requests become `active` on or after their start date, and active requests become `overdue` after the expected return date. The borrower can request a return from active/overdue, and the lender completes it. Request reads apply the date-based active/overdue transitions. Approval locks the resource row in a database transaction and rejects intersecting approved/active booking dates with HTTP 409, preventing simultaneous approvals for overlapping periods. The resource availability changes to `borrowed` for active loans and returns to `available` after a confirmed return.
 
-## API checks
+## Notifications
 
-Run the account-location, resource and borrow-request authorization, workflow, geographic filtering, validation, upload, and category tests with:
+Notifications are private to the recipient and use the same JWT bearer authentication.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/notifications/` | List notifications, unread count, and pagination |
+| `GET` | `/api/notifications/{id}/` | Read one notification |
+| `POST` | `/api/notifications/{id}/read/` | Mark one notification as read |
+| `POST` | `/api/notifications/read-all/` | Mark all of the signed-in user's notifications as read |
+| `DELETE` | `/api/notifications/{id}/` | Delete one of the signed-in user's notifications |
+
+Borrow request creation and status actions generate notifications in the same transaction as the state change. Collection-start and overdue notices are generated when date-based request status transitions occur. The `GET /api/resources/{id}/reviews/` endpoint lists public display-name reviews; a borrower can submit one after a completed borrowing with `POST` to the same endpoint (`rating` 1–5, optional `comment`). Submit a resource listing report with `POST /api/resources/{id}/reports/` (`reason`, optional `details`); staff administrators are notified. A borrower may review or report each resource once.
+
+Run the idempotent reminder job once daily to send upcoming-return notices and refresh date-based borrowing statuses:
 
 ```powershell
-.\env\Scripts\python.exe manage.py test accounts resources
+.\env\Scripts\python.exe manage.py send_borrowing_reminders
+```
+
+Schedule this command daily using Windows Task Scheduler or the deployment platform's scheduler. It creates reminders for both borrower and lender and uses per-recipient deduplication keys, so retrying the command does not create duplicates. The React dashboard polls the authenticated notification API every 30 seconds; the full notification page supports reading, deleting, and pagination.
+
+## API checks
+
+Run the account-location, resource, borrowing, notification, review/report, geographic filtering, validation, upload, and category tests with:
+
+```powershell
+.\env\Scripts\python.exe manage.py test accounts resources notifications
 ```
 
 In Postman, sign in at `/api/auth/login/`, copy the `access` token to the Bearer Token authorization tab, and try the endpoints above. Verify borrowing with separate lender and borrower accounts. Use `multipart/form-data` for resource creation with images and use a separate `images` form field for each file.

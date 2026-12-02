@@ -189,3 +189,63 @@ class ResourceImage(models.Model):
 
     def __str__(self):
         return f'Image for {self.resource.title}'
+
+
+class ResourceReview(models.Model):
+    resource = models.ForeignKey(
+        Resource,
+        on_delete=models.CASCADE,
+        related_name='reviews',
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='resource_reviews',
+    )
+    rating = models.PositiveSmallIntegerField()
+    comment = models.TextField(max_length=2000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('-created_at',)
+        constraints = [
+            models.UniqueConstraint(
+                fields=('resource', 'reviewer'),
+                name='unique_resource_review_per_user',
+            ),
+            models.CheckConstraint(
+                condition=Q(rating__gte=1, rating__lte=5),
+                name='resource_review_rating_range',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.rating}-star review for {self.resource}'
+
+
+class ResourceReport(models.Model):
+    resource = models.ForeignKey(
+        Resource,
+        on_delete=models.CASCADE,
+        related_name='reports',
+    )
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='resource_reports',
+    )
+    reason = models.CharField(max_length=120)
+    details = models.TextField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('-created_at',)
+        constraints = [
+            models.UniqueConstraint(
+                fields=('resource', 'reporter'),
+                name='unique_resource_report_per_user',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Report for {self.resource}'
