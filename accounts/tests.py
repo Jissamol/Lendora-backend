@@ -1,8 +1,12 @@
 from datetime import date, timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
+import time
+from urllib.parse import parse_qs, urlparse
 
 from django.contrib.auth import get_user_model
+from django.core import mail
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from PIL import Image
@@ -12,6 +16,7 @@ from rest_framework.test import APITestCase
 from resources.models import BorrowRequest, Category, Resource
 
 
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class SignupApiTests(APITestCase):
     def test_signup_creates_user_with_hashed_password(self):
         response = self.client.post(
@@ -179,6 +184,212 @@ class SignupApiTests(APITestCase):
         self.assertEqual(logout_response.status_code, status.HTTP_204_NO_CONTENT)
 
 
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class EmailLifecycleApiTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        mail.outbox.clear()
+
+    def signup(self, email):
+        return self.client.post(
+            '/api/auth/signup/',
+            {
+                'name': 'Email Lifecycle Member',
+                'email': email,
+                'role': 'borrower',
+                'password': 'strong-password-123',
+                'confirm_password': 'strong-password-123',
+            },
+            format='json',
+        )
+
+    def email_query_value(self, index, endpoint, key):
+        body = mail.outbox[index].body
+        link = next(
+            line.strip()
+            for line in body.splitlines()
+            if f'/{endpoint}?' in line
+        )
+        return parse_qs(urlparse(link).query)[key][0]
+
+    def test_signup_verification_is_required_and_token_is_single_use(self):
+        email = 'verify-member@example.com'
+        signup_response = self.signup(email)
+        token = self.email_query_value(0, 'verify-email', 'token')
+
+        self.assertEqual(signup_response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(signup_response.data['verification_email_sent'])
+        login_before_verification = self.client.post(
+            '/api/auth/login/',
+            {'username': email, 'password': 'strong-password-123'},
+            format='json',
+        )
+        self.assertEqual(login_before_verification.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        verified = self.client.post(
+            '/api/auth/verify-email/',
+            {'token': token},
+            format='json',
+        )
+        reused = self.client.post(
+            '/api/auth/verify-email/',
+            {'token': token},
+            format='json',
+        )
+        login_after_verification = self.client.post(
+            '/api/auth/login/',
+            {'username': email, 'password': 'strong-password-123'},
+            format='json',
+        )
+
+        self.assertEqual(verified.status_code, status.HTTP_200_OK)
+        self.assertNotIn(token, str(verified.data))
+        self.assertEqual(reused.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(login_after_verification.status_code, status.HTTP_200_OK)
+
+    @override_settings(EMAIL_VERIFICATION_TIMEOUT_SECONDS=1)
+    def test_expired_verification_token_is_rejected(self):
+        self.signup('expired-verify@example.com')
+        token = self.email_query_value(0, 'verify-email', 'token')
+        time.sleep(2.1)
+
+        response = self.client.post(
+            '/api/auth/verify-email/',
+            {'token': token},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_resend_verification_uses_the_same_safe_message_for_unknown_email(self):
+        email = 'resend-member@example.com'
+        get_user_model().objects.create_user(
+            username=email,
+            email=email,
+            password='strong-password-123',
+            email_verified=False,
+        )
+        existing = self.client.post(
+            '/api/auth/resend-verification/',
+            {'email': email},
+            format='json',
+        )
+        unknown = self.client.post(
+            '/api/auth/resend-verification/',
+            {'email': 'unknown-member@example.com'},
+            format='json',
+        )
+
+        self.assertEqual(existing.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(unknown.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(existing.data, unknown.data)
+        self.assertNotIn(email, str(existing.data))
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_password_reset_is_generic_single_use_and_revokes_old_refresh_token(self):
+        email = 'reset-member@example.com'
+        user = get_user_model().objects.create_user(
+            username=email,
+            email=email,
+            password='old-password-123',
+            email_verified=True,
+        )
+        old_login = self.client.post(
+            '/api/auth/login/',
+            {'username': email, 'password': 'old-password-123'},
+            format='json',
+        )
+        old_refresh = old_login.data['refresh']
+        existing = self.client.post(
+            '/api/auth/password-reset/request/',
+            {'email': email},
+            format='json',
+        )
+        unknown = self.client.post(
+            '/api/auth/password-reset/request/',
+            {'email': 'unknown-reset@example.com'},
+            format='json',
+        )
+        uid = self.email_query_value(0, 'reset-password', 'uid')
+        token = self.email_query_value(0, 'reset-password', 'token')
+        payload = {
+            'uid': uid,
+            'token': token,
+            'new_password': 'new-strong-password-12345',
+            'confirm_password': 'new-strong-password-12345',
+        }
+
+        self.assertEqual(existing.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(existing.data, unknown.data)
+        self.assertNotIn(email, str(existing.data))
+        self.assertEqual(len(mail.outbox), 1)
+        reset = self.client.post(
+            '/api/auth/password-reset/confirm/',
+            payload,
+            format='json',
+        )
+        replay = self.client.post(
+            '/api/auth/password-reset/confirm/',
+            payload,
+            format='json',
+        )
+        old_login_after_reset = self.client.post(
+            '/api/auth/login/',
+            {'username': email, 'password': 'old-password-123'},
+            format='json',
+        )
+        new_login = self.client.post(
+            '/api/auth/login/',
+            {'username': email, 'password': 'new-strong-password-12345'},
+            format='json',
+        )
+        old_refresh_response = self.client.post(
+            '/api/auth/refresh/',
+            {'refresh': old_refresh},
+            format='json',
+        )
+
+        self.assertEqual(reset.status_code, status.HTTP_200_OK)
+        self.assertNotIn(token, str(reset.data))
+        self.assertEqual(replay.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(old_login_after_reset.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(new_login.status_code, status.HTTP_200_OK)
+        self.assertEqual(old_refresh_response.status_code, status.HTTP_401_UNAUTHORIZED)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('new-strong-password-12345'))
+
+    @override_settings(PASSWORD_RESET_TIMEOUT=1)
+    def test_expired_password_reset_token_is_rejected(self):
+        email = 'expired-reset@example.com'
+        get_user_model().objects.create_user(
+            username=email,
+            email=email,
+            password='old-password-123',
+            email_verified=True,
+        )
+        self.client.post(
+            '/api/auth/password-reset/request/',
+            {'email': email},
+            format='json',
+        )
+        uid = self.email_query_value(0, 'reset-password', 'uid')
+        token = self.email_query_value(0, 'reset-password', 'token')
+        time.sleep(2.1)
+
+        response = self.client.post(
+            '/api/auth/password-reset/confirm/',
+            {
+                'uid': uid,
+                'token': token,
+                'new_password': 'new-strong-password-12345',
+                'confirm_password': 'new-strong-password-12345',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
 class PreferredLocationApiTests(APITestCase):
     def setUp(self):
         user_model = get_user_model()
@@ -235,6 +446,7 @@ class PreferredLocationApiTests(APITestCase):
         self.assertEqual(out_of_range.status_code, status.HTTP_400_BAD_REQUEST)
 
 
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class ProfileApiTests(APITestCase):
     @classmethod
     def setUpClass(cls):
@@ -327,15 +539,35 @@ class ProfileApiTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['email'], 'updated-profile@example.com')
+        self.assertTrue(response.data['verification_email_sent'])
         self.assertEqual(response.data['full_name'], 'Updated Profile Name')
         self.assertEqual(response.data['phone_number'], '+1 (415) 555-0132')
         self.user.refresh_from_db()
         self.assertEqual(self.user.username, 'updated-profile@example.com')
+        self.assertFalse(self.user.email_verified)
         self.assertEqual(self.user.role, get_user_model().Role.BORROWER)
         self.assertFalse(self.user.is_staff)
         self.assertFalse(self.user.is_superuser)
         self.assertTrue(self.user.check_password('strong-password-123'))
         self.client.force_authenticate(user=None)
+        login_response = self.client.post(
+            '/api/auth/login/',
+            {'username': 'updated-profile@example.com', 'password': 'strong-password-123'},
+            format='json',
+        )
+        self.assertEqual(login_response.status_code, status.HTTP_401_UNAUTHORIZED)
+        verification_link = next(
+            line.strip()
+            for line in mail.outbox[-1].body.splitlines()
+            if '/verify-email?' in line
+        )
+        token = parse_qs(urlparse(verification_link).query)['token'][0]
+        verified = self.client.post(
+            '/api/auth/verify-email/',
+            {'token': token},
+            format='json',
+        )
+        self.assertEqual(verified.status_code, status.HTTP_200_OK)
         login_response = self.client.post(
             '/api/auth/login/',
             {'username': 'updated-profile@example.com', 'password': 'strong-password-123'},

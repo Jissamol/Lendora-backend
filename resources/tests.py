@@ -11,6 +11,8 @@ from PIL import Image
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from notifications.models import Notification
+
 from .models import BorrowRequest, Category, Favorite, Resource, ResourceImage
 
 
@@ -653,15 +655,17 @@ class BorrowRequestApiTests(APITestCase):
         )
         self.client.force_authenticate(self.owner)
         approved = self.client.post(f"/api/borrow-requests/{created.data['id']}/approve/")
+        self.client.force_authenticate(self.borrower)
+        collection = self.client.post(f"/api/borrow-requests/{created.data['id']}/start/")
         borrow_request = BorrowRequest.objects.get(pk=created.data['id'])
         borrow_request.start_date = self.today - timedelta(days=3)
         borrow_request.expected_return_date = self.today - timedelta(days=1)
         borrow_request.save(update_fields=('start_date', 'expected_return_date'))
 
-        self.client.force_authenticate(self.borrower)
         response = self.client.get(f"/api/borrow-requests/{created.data['id']}/")
 
-        self.assertEqual(approved.data['status'], BorrowRequest.Status.ACTIVE)
+        self.assertEqual(approved.data['status'], BorrowRequest.Status.APPROVED)
+        self.assertEqual(collection.data['status'], BorrowRequest.Status.ACTIVE)
         self.assertEqual(response.data['status'], BorrowRequest.Status.OVERDUE)
 
     def test_active_borrowing_can_be_returned_and_completed(self):
@@ -672,11 +676,22 @@ class BorrowRequestApiTests(APITestCase):
         self.client.force_authenticate(self.owner)
         approved = self.client.post(f"/api/borrow-requests/{created.data['id']}/approve/")
 
-        self.assertEqual(approved.data['status'], BorrowRequest.Status.ACTIVE)
+        self.assertEqual(approved.data['status'], BorrowRequest.Status.APPROVED)
+        self.client.force_authenticate(self.borrower)
+        collected = self.client.post(f"/api/borrow-requests/{created.data['id']}/start/")
+        self.assertEqual(collected.data['status'], BorrowRequest.Status.ACTIVE)
+        collection_notifications = Notification.objects.filter(
+            notification_type=Notification.Type.COLLECTION_CONFIRMED,
+            related_object_id=created.data['id'],
+        )
+        self.assertEqual(collection_notifications.count(), 2)
+        self.assertSetEqual(
+            set(collection_notifications.values_list('user_id', flat=True)),
+            {self.borrower.pk, self.owner.pk},
+        )
         self.resource.refresh_from_db()
         self.assertEqual(self.resource.availability_status, Resource.Availability.BORROWED)
 
-        self.client.force_authenticate(self.borrower)
         returned = self.client.post(f"/api/borrow-requests/{created.data['id']}/return/")
         self.client.force_authenticate(self.owner)
         completed = self.client.post(f"/api/borrow-requests/{created.data['id']}/complete/")
@@ -685,6 +700,57 @@ class BorrowRequestApiTests(APITestCase):
         self.assertEqual(completed.data['status'], BorrowRequest.Status.COMPLETED)
         self.resource.refresh_from_db()
         self.assertEqual(self.resource.availability_status, Resource.Availability.AVAILABLE)
+
+    def test_collection_requires_borrower_and_does_not_start_before_requested_date(self):
+        start = self.today + timedelta(days=1)
+        created = self.create_request(
+            start_date=start,
+            return_date=start + timedelta(days=2),
+        )
+        self.client.force_authenticate(self.owner)
+        approved = self.client.post(f"/api/borrow-requests/{created.data['id']}/approve/")
+        owner_cannot_collect = self.client.post(
+            f"/api/borrow-requests/{created.data['id']}/start/",
+        )
+        self.client.force_authenticate(self.borrower)
+        too_early = self.client.post(f"/api/borrow-requests/{created.data['id']}/start/")
+
+        self.assertEqual(approved.data['status'], BorrowRequest.Status.APPROVED)
+        self.assertEqual(owner_cannot_collect.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(too_early.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            BorrowRequest.objects.get(pk=created.data['id']).status,
+            BorrowRequest.Status.APPROVED,
+        )
+
+    def test_approved_request_expires_if_collection_was_not_confirmed(self):
+        created = self.create_request(
+            start_date=self.today,
+            return_date=self.today + timedelta(days=2),
+        )
+        self.client.force_authenticate(self.owner)
+        approved = self.client.post(f"/api/borrow-requests/{created.data['id']}/approve/")
+        borrow_request = BorrowRequest.objects.get(pk=created.data['id'])
+        borrow_request.start_date = self.today - timedelta(days=3)
+        borrow_request.expected_return_date = self.today - timedelta(days=1)
+        borrow_request.save(update_fields=('start_date', 'expected_return_date'))
+
+        self.client.force_authenticate(self.borrower)
+        response = self.client.get(f"/api/borrow-requests/{created.data['id']}/")
+
+        self.assertEqual(approved.data['status'], BorrowRequest.Status.APPROVED)
+        self.assertEqual(response.data['status'], BorrowRequest.Status.CANCELLED)
+        self.assertEqual(
+            Notification.objects.filter(
+                notification_type=Notification.Type.BORROW_REQUEST_CANCELLED,
+                related_object_id=created.data['id'],
+            ).count(),
+            2,
+        )
+        self.assertFalse(Notification.objects.filter(
+            notification_type=Notification.Type.COLLECTION_CONFIRMED,
+            related_object_id=created.data['id'],
+        ).exists())
 
     def test_request_details_are_private_to_borrower_and_lender(self):
         created = self.create_request()

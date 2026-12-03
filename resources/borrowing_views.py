@@ -38,20 +38,15 @@ class RequestConflict(APIException):
 def refresh_request_statuses(queryset):
     today = timezone.localdate()
     now = timezone.now()
-    for request_id, current_status, start_date, return_date, resource_id in queryset.values_list(
+    for request_id, current_status, return_date, resource_id in queryset.values_list(
         'pk',
         'status',
-        'start_date',
         'expected_return_date',
         'resource_id',
     ):
         updated_status = current_status
-        if current_status == BorrowRequest.Status.APPROVED and start_date <= today:
-            updated_status = (
-                BorrowRequest.Status.OVERDUE
-                if return_date < today
-                else BorrowRequest.Status.ACTIVE
-            )
+        if current_status == BorrowRequest.Status.APPROVED and return_date < today:
+            updated_status = BorrowRequest.Status.CANCELLED
         elif current_status == BorrowRequest.Status.ACTIVE and return_date < today:
             updated_status = BorrowRequest.Status.OVERDUE
 
@@ -67,25 +62,19 @@ def refresh_request_statuses(queryset):
                         'resource__owner',
                         'borrower',
                     ).get(pk=request_id)
-                    if updated_status == BorrowRequest.Status.ACTIVE:
-                        for user, message in (
-                            (
-                                borrow_request.borrower,
-                                f'Your borrowing period for {borrow_request.resource.title} has started.',
-                            ),
-                            (
-                                borrow_request.resource.owner,
-                                f'The borrowing period for {borrow_request.resource.title} has started.',
-                            ),
-                        ):
+                    if updated_status == BorrowRequest.Status.CANCELLED:
+                        for user in (borrow_request.borrower, borrow_request.resource.owner):
                             create_notification(
                                 user=user,
-                                title='Collection confirmed',
-                                message=message,
-                                notification_type=Notification.Type.COLLECTION_CONFIRMED,
+                                title='Collection was not confirmed',
+                                message=(
+                                    f'The approved borrowing for {borrow_request.resource.title} '
+                                    'expired before collection was confirmed.'
+                                ),
+                                notification_type=Notification.Type.BORROW_REQUEST_CANCELLED,
                                 related_object=borrow_request,
                                 link=f'/borrow-requests/{request_id}',
-                                dedupe_key=f'borrow-request:{request_id}:collection-confirmed',
+                                dedupe_key=f'borrow-request:{request_id}:collection-expired:{user.pk}',
                             )
                     elif updated_status == BorrowRequest.Status.OVERDUE:
                         for user, message in (
@@ -302,41 +291,28 @@ class BorrowRequestActionView(APIView):
                         'start_date': 'The borrowing cannot start before its requested start date.',
                     })
                 if borrow_request.expected_return_date < today:
-                    borrow_request.status = BorrowRequest.Status.OVERDUE
-                else:
-                    borrow_request.status = BorrowRequest.Status.ACTIVE
+                    raise ValidationError({
+                        'expected_return_date': (
+                            'The requested borrowing period has ended. Please submit a new request.'
+                        ),
+                    })
+                borrow_request.status = BorrowRequest.Status.ACTIVE
                 resource.availability_status = Resource.Availability.BORROWED
                 resource.save(update_fields=('availability_status', 'updated_at'))
-                if borrow_request.status == BorrowRequest.Status.ACTIVE:
-                    notifications.extend((
-                        (
-                            borrow_request.borrower,
-                            Notification.Type.COLLECTION_CONFIRMED,
-                            'Collection confirmed',
-                            f'Your borrowing period for {resource.title} has started.',
-                        ),
-                        (
-                            resource.owner,
-                            Notification.Type.COLLECTION_CONFIRMED,
-                            'Collection confirmed',
-                            f'The borrowing period for {resource.title} has started.',
-                        ),
-                    ))
-                else:
-                    notifications.extend((
-                        (
-                            borrow_request.borrower,
-                            Notification.Type.OVERDUE_RESOURCE,
-                            'Resource is overdue',
-                            f'{resource.title} is overdue. Please arrange its return.',
-                        ),
-                        (
-                            resource.owner,
-                            Notification.Type.OVERDUE_RESOURCE,
-                            'Resource is overdue',
-                            f'{resource.title} has not been returned by the expected date.',
-                        ),
-                    ))
+                notifications.extend((
+                    (
+                        borrow_request.borrower,
+                        Notification.Type.COLLECTION_CONFIRMED,
+                        'Collection confirmed',
+                        f'Your borrowing period for {resource.title} has started.',
+                    ),
+                    (
+                        resource.owner,
+                        Notification.Type.COLLECTION_CONFIRMED,
+                        'Collection confirmed',
+                        f'The borrowing period for {resource.title} has started.',
+                    ),
+                ))
             elif action == 'return':
                 if borrow_request.status not in (
                     BorrowRequest.Status.ACTIVE,

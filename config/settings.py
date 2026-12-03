@@ -214,6 +214,17 @@ else:
 
 DATABASES = {'default': DATABASE_CONFIG}
 
+CACHES = {
+    'default': {
+        'BACKEND': (
+            'django.core.cache.backends.db.DatabaseCache'
+            if IS_PRODUCTION
+            else 'django.core.cache.backends.locmem.LocMemCache'
+        ),
+        'LOCATION': 'django_cache' if IS_PRODUCTION else 'lendora-development-cache',
+    },
+}
+
 CORS_ALLOWED_ORIGINS = csv_environment_setting(
     'CORS_ALLOWED_ORIGINS',
     '' if IS_PRODUCTION else 'http://localhost:5173,http://127.0.0.1:5173',
