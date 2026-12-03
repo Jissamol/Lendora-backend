@@ -12,12 +12,14 @@ from .views import (
     AdminUserDetailView,
     AdminUserListView,
     BorrowingDisputeListCreateView,
+    CommunityActivityView,
     ReactivateUserView,
     SuspendUserView,
 )
 
 
 urlpatterns = [
+    path('community/activity/', CommunityActivityView.as_view(), name='community-activity'),
     path('admin/dashboard/', AdminDashboardView.as_view(), name='community-admin-dashboard'),
     path('admin/users/', AdminUserListView.as_view(), name='community-admin-users'),
     path('admin/users/<int:user_id>/suspend/', SuspendUserView.as_view(), name='community-admin-suspend-user'),

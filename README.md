@@ -76,6 +76,12 @@ Authenticated members can submit listing, suspicious-account, transaction, or ge
 
 Administrators use `GET /api/admin/reports/?status=pending` and `PATCH /api/admin/reports/{id}/` with `status` (`pending`, `under_review`, `resolved`, or `rejected`) and optional `admin_response`. New reports notify active administrators and notify the submitter when their status or response is updated. Existing resource-listing report and borrowing-dispute routes remain supported.
 
+## Community activity
+
+`GET /api/community/activity/` is a public, read-only dashboard endpoint backed by current resource, borrowing, category, and activity-event records. It returns community totals, distinct active lender/borrower/member counts, popular categories, available recent listings, recent completed borrowings, 12 monthly activity values, and a short activity feed. The feed and completion list include resource titles and categories only; they do not include member names, contact details, messages, purposes, or exact locations.
+
+Lenders are counted from active accounts with resource listings; borrowers are counted from active accounts with approved, active, return-requested, completed, or overdue requests. Availability-restored events are recorded from the time this feature is deployed; older availability transitions cannot be reconstructed. Listings and completed borrowing activity use their recorded creation and final update timestamps.
+
 ## Location discovery
 
 The resource browser provides list/map views using Leaflet and OpenStreetMap tiles. It uses public rounded map coordinates; missing coordinates simply omit a listing's marker while keeping its list card. Users can choose a point on the map, enter coordinates, or explicitly grant browser geolocation. Only authenticated users can save a preferred location, and the saved value is private to that account. No geocoding service is called; the app therefore makes no Nominatim requests. Map tile attribution is shown in the UI; production deployments should review the OpenStreetMap tile usage policy and use a suitable tile provider for expected traffic.

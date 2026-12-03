@@ -154,6 +154,37 @@ class BorrowRequest(models.Model):
         return f'{self.borrower} requests {self.resource}'
 
 
+class CommunityActivityEvent(models.Model):
+    class EventType(models.TextChoices):
+        RESOURCE_LISTED = 'resource_listed', 'Resource listed'
+        BORROWING_COMPLETED = 'borrowing_completed', 'Borrowing completed'
+        RESOURCE_AVAILABLE_AGAIN = 'resource_available_again', 'Resource available again'
+
+    event_type = models.CharField(max_length=32, choices=EventType.choices)
+    resource = models.ForeignKey(
+        Resource,
+        on_delete=models.CASCADE,
+        related_name='community_activity_events',
+    )
+    borrow_request = models.ForeignKey(
+        BorrowRequest,
+        on_delete=models.CASCADE,
+        related_name='community_activity_events',
+        blank=True,
+        null=True,
+    )
+    occurred_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('-occurred_at', '-pk')
+        indexes = [
+            models.Index(fields=('event_type', '-occurred_at'), name='community_event_type_date_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.get_event_type_display()} for resource {self.resource_id}'
+
+
 class UserReview(models.Model):
     borrow_request = models.ForeignKey(
         BorrowRequest,

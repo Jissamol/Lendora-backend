@@ -9,13 +9,20 @@ from django.utils import timezone
 from rest_framework import generics, serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from notifications.models import Notification
 from notifications.services import create_notification
-from resources.models import BorrowRequest, Category, Report, Resource, ResourceReport
+from resources.models import (
+    BorrowRequest,
+    Category,
+    CommunityActivityEvent,
+    Report,
+    Resource,
+    ResourceReport,
+)
 from resources.report_serializers import AdminReportUpdateSerializer, ReportSerializer
 
 from .models import AdminActionLog, BorrowingDispute
@@ -57,6 +64,147 @@ def _month_counts(queryset, field):
         .values('month')
         .annotate(count=Count('pk'))
     }
+
+
+class CommunityActivityView(APIView):
+    permission_classes = (AllowAny,)
+
+    def get(self, request):
+        months = _month_starts()
+        start = months[0]
+        active_borrowing_statuses = (
+            BorrowRequest.Status.APPROVED,
+            BorrowRequest.Status.ACTIVE,
+            BorrowRequest.Status.RETURN_REQUESTED,
+            BorrowRequest.Status.COMPLETED,
+            BorrowRequest.Status.OVERDUE,
+        )
+        lender_ids = Resource.objects.filter(
+            owner__is_active=True,
+        ).values_list('owner_id', flat=True)
+        borrower_ids = BorrowRequest.objects.filter(
+            borrower__is_active=True,
+            status__in=active_borrowing_statuses,
+        ).values_list('borrower_id', flat=True)
+        resource_count = Resource.objects.count()
+        completed_requests = BorrowRequest.objects.filter(
+            status=BorrowRequest.Status.COMPLETED,
+        )
+
+        listing_counts = _month_counts(
+            Resource.objects.filter(created_at__date__gte=start),
+            'created_at',
+        )
+        completion_counts = _month_counts(
+            completed_requests.filter(updated_at__date__gte=start),
+            'updated_at',
+        )
+        availability_counts = _month_counts(
+            CommunityActivityEvent.objects.filter(
+                event_type=CommunityActivityEvent.EventType.RESOURCE_AVAILABLE_AGAIN,
+                occurred_at__date__gte=start,
+            ),
+            'occurred_at',
+        )
+        monthly_activity = []
+        for month in months:
+            label = month.strftime('%Y-%m')
+            monthly_activity.append({
+                'month': label,
+                'listings': listing_counts.get(label, 0),
+                'completed_transactions': completion_counts.get(label, 0),
+                'resources_available_again': availability_counts.get(label, 0),
+            })
+
+        recent_resources = (
+            Resource.objects.filter(
+                availability_status=Resource.Availability.AVAILABLE,
+                owner__is_active=True,
+            )
+            .select_related('category')
+            .prefetch_related('images')
+            .order_by('-created_at', '-pk')[:6]
+        )
+        recently_added = []
+        for resource in recent_resources:
+            image = next(iter(resource.images.all()), None)
+            recently_added.append({
+                'id': resource.pk,
+                'title': resource.title,
+                'category': resource.category.name,
+                'condition': resource.get_condition_display(),
+                'availability': resource.get_availability_status_display(),
+                'created_at': resource.created_at,
+                'image_url': request.build_absolute_uri(image.image.url) if image else None,
+            })
+
+        recent_completions = (
+            completed_requests.select_related('resource__category')
+            .order_by('-updated_at', '-pk')[:6]
+        )
+        recently_completed = [{
+            'resource_title': borrow_request.resource.title,
+            'category': borrow_request.resource.category.name,
+            'completed_at': borrow_request.updated_at,
+        } for borrow_request in recent_completions]
+
+        activity_feed = []
+        for resource in Resource.objects.filter(
+            owner__is_active=True,
+            availability_status=Resource.Availability.AVAILABLE,
+        ).select_related('category').order_by('-created_at', '-pk')[:6]:
+            activity_feed.append({
+                'type': 'resource_listed',
+                'resource_id': resource.pk,
+                'resource_title': resource.title,
+                'category': resource.category.name,
+                'occurred_at': resource.created_at,
+            })
+        for borrow_request in recent_completions:
+            activity_feed.append({
+                'type': 'borrowing_completed',
+                'resource_id': borrow_request.resource_id,
+                'resource_title': borrow_request.resource.title,
+                'category': borrow_request.resource.category.name,
+                'occurred_at': borrow_request.updated_at,
+            })
+        for event in CommunityActivityEvent.objects.filter(
+            event_type=CommunityActivityEvent.EventType.RESOURCE_AVAILABLE_AGAIN,
+            resource__owner__is_active=True,
+        ).select_related('resource__category').order_by('-occurred_at', '-pk')[:6]:
+            activity_feed.append({
+                'type': 'resource_available_again',
+                'resource_id': event.resource_id,
+                'resource_title': event.resource.title,
+                'category': event.resource.category.name,
+                'occurred_at': event.occurred_at,
+            })
+        activity_feed.sort(key=lambda event: event['occurred_at'], reverse=True)
+
+        return Response({
+            'stats': {
+                'total_resources': resource_count,
+                'completed_transactions': completed_requests.count(),
+                'active_lenders': Resource.objects.filter(
+                    owner__is_active=True,
+                ).values('owner_id').distinct().count(),
+                'active_borrowers': BorrowRequest.objects.filter(
+                    borrower__is_active=True,
+                    status__in=active_borrowing_statuses,
+                ).values('borrower_id').distinct().count(),
+                'active_members': lender_ids.union(borrower_ids).count(),
+            },
+            'popular_categories': list(
+                Category.objects.annotate(resource_count=Count('resources'))
+                .filter(resource_count__gt=0)
+                .order_by('-resource_count', 'name')
+                .values('id', 'name', 'resource_count')[:6]
+            ),
+            'recent_resources': recently_added,
+            'recent_completed_transactions': recently_completed,
+            'monthly_activity': monthly_activity,
+            'activity_feed': activity_feed[:12],
+        })
 
 
 class AdminDashboardView(APIView):
