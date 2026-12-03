@@ -1,8 +1,9 @@
+from decimal import Decimal, ROUND_HALF_UP
+
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
-
-from django.utils import timezone
 
 from .models import BorrowRequest, Category, Resource, ResourceImage
 from .validators import validate_approximate_location
@@ -11,6 +12,7 @@ from .validators import validate_approximate_location
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
 ALLOWED_IMAGE_FORMATS = {'JPEG', 'PNG', 'WEBP'}
 MAX_IMAGES_PER_RESOURCE = 8
+
 
 def validate_image_file(image):
     if image.size > MAX_IMAGE_SIZE:
@@ -30,11 +32,15 @@ def validate_image_file(image):
 
 class CategorySerializer(serializers.ModelSerializer):
     image = serializers.ImageField(required=False, allow_null=True)
+    resource_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
-        fields = ('id', 'name', 'description', 'image', 'created_at')
-        read_only_fields = ('id', 'created_at')
+        fields = ('id', 'name', 'description', 'image', 'created_at', 'resource_count')
+        read_only_fields = ('id', 'created_at', 'resource_count')
+
+    def get_resource_count(self, category):
+        return getattr(category, 'resource_count', None)
 
     def validate_name(self, value):
         normalized = value.strip()
@@ -103,6 +109,8 @@ class PrivateCoordinateField(serializers.DecimalField):
 
 class ResourceSerializer(serializers.ModelSerializer):
     owner = ResourceOwnerSerializer(read_only=True)
+    owner_profile_id = serializers.IntegerField(source='owner_id', read_only=True)
+    tags = serializers.JSONField(required=False)
     category = CategorySerializer(read_only=True)
     category_id = serializers.PrimaryKeyRelatedField(
         source='category',
@@ -127,6 +135,8 @@ class ResourceSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
     distance_km = serializers.SerializerMethodField()
+    map_latitude = serializers.SerializerMethodField()
+    map_longitude = serializers.SerializerMethodField()
     is_favorite = serializers.SerializerMethodField()
     is_owner = serializers.SerializerMethodField()
     minimum_lending_days = NullableDurationField(
@@ -147,15 +157,21 @@ class ResourceSerializer(serializers.ModelSerializer):
         fields = (
             'id',
             'owner',
+            'owner_profile_id',
             'title',
             'description',
             'category',
             'category_id',
             'condition',
             'location',
+            'tags',
+            'city',
+            'state',
             'availability_status',
             'latitude',
             'longitude',
+            'map_latitude',
+            'map_longitude',
             'distance_km',
             'is_favorite',
             'is_owner',
@@ -174,6 +190,28 @@ class ResourceSerializer(serializers.ModelSerializer):
         except DjangoValidationError as error:
             raise serializers.ValidationError(error.messages)
         return location
+
+    def validate_tags(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError('Provide tags as a list of strings.')
+        tags = []
+        for value_item in value:
+            if not isinstance(value_item, str):
+                raise serializers.ValidationError('Each tag must be text.')
+            tag = value_item.strip()
+            if len(tag) > 40:
+                raise serializers.ValidationError('Each tag must be 40 characters or fewer.')
+            if tag and tag.casefold() not in {existing.casefold() for existing in tags}:
+                tags.append(tag)
+            if len(tags) > 12:
+                raise serializers.ValidationError('A resource can have up to 12 tags.')
+        return tags
+
+    def validate_city(self, value):
+        return value.strip()
+
+    def validate_state(self, value):
+        return value.strip()
 
     def validate(self, attrs):
         minimum = attrs.get(
@@ -199,6 +237,16 @@ class ResourceSerializer(serializers.ModelSerializer):
     def get_distance_km(self, resource):
         distance = getattr(resource, 'distance_km', None)
         return round(float(distance), 1) if distance is not None else None
+
+    def get_map_latitude(self, resource):
+        if resource.latitude is None:
+            return None
+        return float(resource.latitude.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+
+    def get_map_longitude(self, resource):
+        if resource.longitude is None:
+            return None
+        return float(resource.longitude.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
 
     def get_is_favorite(self, resource):
         if hasattr(resource, 'is_favorite'):
@@ -226,6 +274,8 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
     resource = ResourceSerializer(read_only=True)
     borrower = ResourceOwnerSerializer(read_only=True)
     lender = ResourceOwnerSerializer(source='resource.owner', read_only=True)
+    borrower_profile_id = serializers.IntegerField(source='borrower_id', read_only=True)
+    lender_profile_id = serializers.IntegerField(source='resource.owner_id', read_only=True)
     viewer_is_borrower = serializers.SerializerMethodField()
     viewer_is_lender = serializers.SerializerMethodField()
 
@@ -236,7 +286,9 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
             'resource',
             'resource_id',
             'borrower',
+            'borrower_profile_id',
             'lender',
+            'lender_profile_id',
             'viewer_is_borrower',
             'viewer_is_lender',
             'start_date',

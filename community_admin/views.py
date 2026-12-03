@@ -1,0 +1,407 @@
+from datetime import date
+
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Q
+from django.db.models.functions import TruncMonth
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import generics, serializers, status
+from rest_framework.exceptions import ValidationError
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from resources.models import BorrowRequest, Category, Resource, ResourceReport
+
+from .models import AdminActionLog, BorrowingDispute
+from .permissions import IsCommunityAdmin
+from .serializers import (
+    AdminActionLogSerializer,
+    AdminDisputeUpdateSerializer,
+    AdminResourceReportSerializer,
+    AdminResourceReportUpdateSerializer,
+    AdminUserDetailSerializer,
+    AdminUserListSerializer,
+    BorrowingDisputeSerializer,
+    DisputeCreateSerializer,
+)
+from .services import record_admin_action
+
+
+User = get_user_model()
+
+
+def _month_starts():
+    current = timezone.localdate().replace(day=1)
+    months = []
+    for _ in range(12):
+        months.append(current)
+        current = current.replace(day=1)
+        current = date(
+            current.year - (current.month == 1),
+            12 if current.month == 1 else current.month - 1,
+            1,
+        )
+    return list(reversed(months))
+
+
+def _month_counts(queryset, field):
+    return {
+        row['month'].strftime('%Y-%m'): row['count']
+        for row in queryset.annotate(month=TruncMonth(field))
+        .values('month')
+        .annotate(count=Count('pk'))
+    }
+
+
+class AdminDashboardView(APIView):
+    permission_classes = (IsCommunityAdmin,)
+
+    def get(self, request):
+        months = _month_starts()
+        start = months[0]
+        user_counts = _month_counts(
+            User.objects.filter(date_joined__date__gte=start),
+            'date_joined',
+        )
+        resource_counts = _month_counts(
+            Resource.objects.filter(created_at__date__gte=start),
+            'created_at',
+        )
+
+        borrowing_rows = (
+            BorrowRequest.objects.filter(created_at__date__gte=start)
+            .annotate(month=TruncMonth('created_at'))
+            .values('month')
+            .annotate(
+                borrowing=Count('pk'),
+                completed=Count(
+                    'pk',
+                    filter=Q(status=BorrowRequest.Status.COMPLETED),
+                ),
+            )
+        )
+        borrowing_counts = {
+            row['month'].strftime('%Y-%m'): {
+                'borrowing': row['borrowing'],
+                'completed': row['completed'],
+            }
+            for row in borrowing_rows
+        }
+
+        overdue_rows = (
+            BorrowRequest.objects.filter(
+                status=BorrowRequest.Status.OVERDUE,
+                expected_return_date__gte=start,
+            )
+            .annotate(month=TruncMonth('expected_return_date'))
+            .values('month')
+            .annotate(count=Count('resource_id', distinct=True))
+        )
+        overdue_counts = {
+            row['month'].strftime('%Y-%m'): row['count']
+            for row in overdue_rows
+        }
+
+        monthly = []
+        for month in months:
+            label = month.strftime('%Y-%m')
+            monthly.append({
+                'month': label,
+                'registrations': user_counts.get(label, 0),
+                'listings': resource_counts.get(label, 0),
+                'borrowing': borrowing_counts.get(label, {}).get('borrowing', 0),
+                'completed': borrowing_counts.get(label, {}).get('completed', 0),
+                'overdue': overdue_counts.get(label, 0),
+            })
+
+        open_disputes = BorrowingDispute.objects.filter(
+            status__in=(BorrowingDispute.Status.OPEN, BorrowingDispute.Status.INVESTIGATING),
+        ).count()
+        open_report_count = ResourceReport.objects.filter(status=ResourceReport.Status.OPEN).count()
+        return Response({
+            'stats': {
+                'total_users': User.objects.count(),
+                'active_users': User.objects.filter(is_active=True).count(),
+                'total_resources': Resource.objects.count(),
+                'available_resources': Resource.objects.filter(
+                    availability_status=Resource.Availability.AVAILABLE,
+                ).count(),
+                'active_borrowings': BorrowRequest.objects.filter(
+                    status__in=(BorrowRequest.Status.ACTIVE, BorrowRequest.Status.RETURN_REQUESTED),
+                ).count(),
+                'pending_requests': BorrowRequest.objects.filter(
+                    status=BorrowRequest.Status.PENDING,
+                ).count(),
+                'overdue_resources': BorrowRequest.objects.filter(
+                    status=BorrowRequest.Status.OVERDUE,
+                ).values('resource_id').distinct().count(),
+                'completed_transactions': BorrowRequest.objects.filter(
+                    status=BorrowRequest.Status.COMPLETED,
+                ).count(),
+                'reported_listings': ResourceReport.objects.filter(
+                    status=ResourceReport.Status.OPEN,
+                ).values('resource_id').distinct().count(),
+                'open_listing_reports': open_report_count,
+                'open_disputes': open_disputes,
+            },
+            'monthly': monthly,
+            'popular_categories': list(
+                Category.objects.annotate(resource_count=Count('resources'))
+                .filter(resource_count__gt=0)
+                .order_by('-resource_count', 'name')
+                .values('id', 'name', 'resource_count')[:8]
+            ),
+        })
+
+
+class AdminUserListView(generics.ListAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminUserListSerializer
+    pagination_class = PageNumberPagination
+
+    def get_queryset(self):
+        search = self.request.query_params.get('search', '').strip()
+        role = self.request.query_params.get('role', '')
+        active = self.request.query_params.get('status', '')
+        if len(search) > 100:
+            raise ValidationError({'search': 'Search must be 100 characters or fewer.'})
+        if role and role not in ('borrower', 'lender', 'admin'):
+            raise ValidationError({'role': 'Choose borrower, lender, or admin.'})
+        if active and active not in ('active', 'suspended'):
+            raise ValidationError({'status': 'Choose active or suspended.'})
+
+        queryset = User.objects.annotate(
+            resource_count=Count('resources', distinct=True),
+            borrow_request_count=Count('borrow_requests', distinct=True),
+            incoming_request_count=Count('resources__borrow_requests', distinct=True),
+        )
+        if search:
+            queryset = queryset.filter(
+                Q(email__icontains=search)
+                | Q(first_name__icontains=search)
+                | Q(last_name__icontains=search)
+                | Q(username__icontains=search)
+            )
+        if role == 'admin':
+            queryset = queryset.filter(Q(is_staff=True) | Q(is_superuser=True))
+        elif role:
+            queryset = queryset.filter(role=role, is_staff=False, is_superuser=False)
+        if active == 'active':
+            queryset = queryset.filter(is_active=True)
+        elif active == 'suspended':
+            queryset = queryset.filter(is_active=False)
+        return queryset.order_by('-date_joined', '-pk')
+
+
+class AdminUserDetailView(generics.RetrieveAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminUserDetailSerializer
+    queryset = User.objects.annotate(
+        resource_count=Count('resources', distinct=True),
+        borrow_request_count=Count('borrow_requests', distinct=True),
+        incoming_request_count=Count('resources__borrow_requests', distinct=True),
+    )
+
+
+class AdminUserStatusInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=250, required=False, allow_blank=True)
+
+
+class AdminUserStatusView(APIView):
+    permission_classes = (IsCommunityAdmin,)
+    action = ''
+
+    def post(self, request, user_id):
+        serializer = AdminUserStatusInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reason = serializer.validated_data.get('reason', '').strip()
+        with transaction.atomic():
+            target = get_object_or_404(User.objects.select_for_update(), pk=user_id)
+            if target.pk == request.user.pk and self.action == 'suspend':
+                raise ValidationError({'detail': 'You cannot suspend your own administrator account.'})
+            if self.action == 'suspend':
+                if target.is_staff or target.is_superuser:
+                    active_admins = User.objects.filter(
+                        is_active=True,
+                    ).filter(Q(is_staff=True) | Q(is_superuser=True)).count()
+                    if target.is_active and active_admins <= 1:
+                        raise ValidationError({'detail': 'The last active administrator cannot be suspended.'})
+                if not target.is_active:
+                    return Response({'id': target.pk, 'is_active': False})
+                target.is_active = False
+                action = 'user.suspend'
+                summary = f'Suspended user #{target.pk}'
+            else:
+                if target.is_active:
+                    return Response({'id': target.pk, 'is_active': True})
+                target.is_active = True
+                action = 'user.reactivate'
+                summary = f'Reactivated user #{target.pk}'
+            target.save(update_fields=('is_active',))
+            if reason:
+                summary = f'{summary}: {reason}'
+            record_admin_action(request.user, action, 'user', target.pk, summary)
+        return Response({'id': target.pk, 'is_active': target.is_active})
+
+
+class SuspendUserView(AdminUserStatusView):
+    action = 'suspend'
+
+
+class ReactivateUserView(AdminUserStatusView):
+    action = 'reactivate'
+
+
+class AdminResourceReportListView(generics.ListAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminResourceReportSerializer
+    queryset = ResourceReport.objects.select_related('resource', 'reporter', 'reviewed_by')
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        status_value = self.request.query_params.get('status', '')
+        search = self.request.query_params.get('search', '').strip()
+        if status_value and status_value not in ResourceReport.Status.values:
+            raise ValidationError({'status': 'Choose a valid report status.'})
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        if search:
+            queryset = queryset.filter(
+                Q(resource_title__icontains=search)
+                | Q(reason__icontains=search)
+                | Q(details__icontains=search)
+                | Q(reporter__email__icontains=search)
+            )
+        return queryset
+
+
+class AdminResourceReportUpdateView(generics.UpdateAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminResourceReportUpdateSerializer
+    queryset = ResourceReport.objects.all()
+
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            report = serializer.save(reviewed_by=self.request.user, reviewed_at=timezone.now())
+            record_admin_action(
+                self.request.user,
+                'listing_report.update',
+                'resource_report',
+                report.pk,
+                f'Updated listing report #{report.pk} to {report.status}.',
+            )
+
+
+class BorrowingDisputeListCreateView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def _get_borrow_request(self, request, request_id):
+        return get_object_or_404(
+            BorrowRequest.objects.select_related('resource', 'resource__owner', 'borrower'),
+            Q(borrower=request.user) | Q(resource__owner=request.user),
+            pk=request_id,
+        )
+
+    def get(self, request, request_id):
+        is_participant = True
+        if request.user.is_staff or request.user.is_superuser:
+            borrow_request = get_object_or_404(
+                BorrowRequest.objects.select_related('resource', 'resource__owner', 'borrower'),
+                pk=request_id,
+            )
+            is_participant = request.user.pk in (
+                borrow_request.borrower_id,
+                borrow_request.resource.owner_id,
+            )
+        else:
+            borrow_request = self._get_borrow_request(request, request_id)
+        disputes = BorrowingDispute.objects.filter(
+            borrow_request=borrow_request,
+        ).select_related('borrow_request__resource', 'borrow_request__borrower', 'reporter', 'resolved_by')
+        return Response({
+            'results': BorrowingDisputeSerializer(disputes, many=True).data,
+            'can_report': (
+                is_participant and borrow_request.status in (
+                    BorrowRequest.Status.ACTIVE,
+                    BorrowRequest.Status.RETURN_REQUESTED,
+                    BorrowRequest.Status.OVERDUE,
+                    BorrowRequest.Status.COMPLETED,
+                )
+                and not disputes.filter(reporter=request.user).exists()
+            ),
+        })
+
+    def post(self, request, request_id):
+        borrow_request = self._get_borrow_request(request, request_id)
+        serializer = DisputeCreateSerializer(
+            data={**request.data, 'borrow_request_id': request_id},
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        try:
+            with transaction.atomic():
+                dispute = serializer.save(reporter=request.user)
+        except IntegrityError as error:
+            raise ValidationError('You have already reported an issue for this transaction.') from error
+        return Response(
+            BorrowingDisputeSerializer(dispute).data,
+            status=status.HTTP_201_CREATED,
+        )
+class AdminDisputeListView(generics.ListAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = BorrowingDisputeSerializer
+    queryset = BorrowingDispute.objects.select_related(
+        'borrow_request__resource',
+        'borrow_request__resource__owner',
+        'borrow_request__borrower',
+        'reporter',
+        'resolved_by',
+    )
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        status_value = self.request.query_params.get('status', '')
+        search = self.request.query_params.get('search', '').strip()
+        if status_value and status_value not in BorrowingDispute.Status.values:
+            raise ValidationError({'status': 'Choose a valid dispute status.'})
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        if search:
+            queryset = queryset.filter(
+                Q(subject__icontains=search)
+                | Q(description__icontains=search)
+                | Q(borrow_request__resource__title__icontains=search)
+                | Q(borrow_request__borrower__email__icontains=search)
+                | Q(borrow_request__resource__owner__email__icontains=search)
+            )
+        return queryset
+
+
+class AdminDisputeUpdateView(generics.UpdateAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminDisputeUpdateSerializer
+    queryset = BorrowingDispute.objects.all()
+
+    def perform_update(self, serializer):
+        status_value = serializer.validated_data.get('status', serializer.instance.status)
+        with transaction.atomic():
+            if status_value in (BorrowingDispute.Status.RESOLVED, BorrowingDispute.Status.DISMISSED):
+                dispute = serializer.save(resolved_by=self.request.user, resolved_at=timezone.now())
+            else:
+                dispute = serializer.save(resolved_by=None, resolved_at=None)
+            record_admin_action(
+                self.request.user,
+                'dispute.update',
+                'borrowing_dispute',
+                dispute.pk,
+                f'Updated dispute #{dispute.pk} to {dispute.status}.',
+            )
+
+
+class AdminActivityListView(generics.ListAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminActionLogSerializer
+    queryset = AdminActionLog.objects.select_related('actor')

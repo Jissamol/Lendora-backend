@@ -10,26 +10,78 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
-from pathlib import Path
 import os
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 
+DJANGO_ENV = os.getenv('DJANGO_ENV', '').strip().lower()
+if not DJANGO_ENV:
+    raise ImproperlyConfigured('Set DJANGO_ENV explicitly to development or production.')
+if DJANGO_ENV not in {'development', 'production'}:
+    raise ImproperlyConfigured('DJANGO_ENV must be either development or production.')
+IS_PRODUCTION = DJANGO_ENV == 'production'
+
+
+def boolean_environment_setting(name, default):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized not in {'true', 'false', '1', '0', 'yes', 'no', 'on', 'off'}:
+        raise ImproperlyConfigured(f'{name} must be a boolean value.')
+    return normalized in {'true', '1', 'yes', 'on'}
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-q5pm*=xu)#1v(pb0#8j-flkkhs=w&s!e!om!=&rdd4fl1*l8&6'
+DEBUG = boolean_environment_setting('DJANGO_DEBUG', not IS_PRODUCTION)
+if IS_PRODUCTION and DEBUG:
+    raise ImproperlyConfigured('DJANGO_DEBUG must be false when DJANGO_ENV=production.')
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if IS_PRODUCTION or not DEBUG:
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY must be configured when DEBUG is disabled.')
+    SECRET_KEY = get_random_secret_key()
+if IS_PRODUCTION and len(SECRET_KEY) < 50:
+    raise ImproperlyConfigured('Use a randomly generated DJANGO_SECRET_KEY of at least 50 characters.')
 
-ALLOWED_HOSTS = []
+JWT_SIGNING_KEY = os.getenv('JWT_SIGNING_KEY', '').strip()
+if not JWT_SIGNING_KEY:
+    if IS_PRODUCTION:
+        raise ImproperlyConfigured('JWT_SIGNING_KEY must be configured when DJANGO_ENV=production.')
+    JWT_SIGNING_KEY = SECRET_KEY
+if IS_PRODUCTION and (len(JWT_SIGNING_KEY) < 50 or JWT_SIGNING_KEY == SECRET_KEY):
+    raise ImproperlyConfigured(
+        'Use a separate, randomly generated JWT_SIGNING_KEY of at least 50 characters in production.'
+    )
+
+
+def csv_environment_setting(name, default=''):
+    return [value.strip() for value in os.getenv(name, default).split(',') if value.strip()]
+
+
+allowed_hosts_value = os.getenv('DJANGO_ALLOWED_HOSTS', '')
+ALLOWED_HOSTS = csv_environment_setting(
+    'DJANGO_ALLOWED_HOSTS',
+    'localhost,127.0.0.1',
+)
+if IS_PRODUCTION and (
+    not allowed_hosts_value.strip()
+    or not ALLOWED_HOSTS
+    or '*' in ALLOWED_HOSTS
+    or any(host.lower() in {'localhost', '127.0.0.1', '::1'} for host in ALLOWED_HOSTS)
+):
+    raise ImproperlyConfigured('Set explicit DJANGO_ALLOWED_HOSTS values for production.')
 
 
 # Application definition
@@ -46,6 +98,9 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt.token_blacklist',
     'accounts',
     'resources',
+    'notifications',
+    'ai_assistant',
+    'community_admin',
 ]
 
 MIDDLEWARE = [
@@ -58,6 +113,8 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+if IS_PRODUCTION:
+    MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
 
 ROOT_URLCONF = 'config.urls'
 
@@ -82,21 +139,91 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+try:
+    DATABASE_CONN_MAX_AGE = int(os.getenv('DB_CONN_MAX_AGE', '60' if IS_PRODUCTION else '0'))
+except ValueError as error:
+    raise ImproperlyConfigured('DB_CONN_MAX_AGE must be a non-negative integer.') from error
+if DATABASE_CONN_MAX_AGE < 0:
+    raise ImproperlyConfigured('DB_CONN_MAX_AGE must be a non-negative integer.')
+
+if DATABASE_URL:
+    try:
+        parsed_database_url = urlparse(DATABASE_URL)
+        database_port = parsed_database_url.port
+    except ValueError as error:
+        raise ImproperlyConfigured('DATABASE_URL is not a valid PostgreSQL connection URL.') from error
+    if (
+        parsed_database_url.scheme not in {'postgres', 'postgresql'}
+        or not parsed_database_url.path.strip('/')
+        or not parsed_database_url.hostname
+    ):
+        raise ImproperlyConfigured('DATABASE_URL must be a PostgreSQL connection URL.')
+    if IS_PRODUCTION and parsed_database_url.hostname.lower() in {'localhost', '127.0.0.1', '::1'}:
+        raise ImproperlyConfigured('Use a managed or otherwise durable PostgreSQL host in production.')
+    database_options = {
+        key: values[-1]
+        for key, values in parse_qs(parsed_database_url.query).items()
+        if key in {'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'channel_binding', 'connect_timeout'}
+    }
+    if 'sslmode' in database_options:
+        database_options['sslmode'] = database_options['sslmode'].lower()
+    if IS_PRODUCTION:
+        database_options.setdefault('sslmode', 'require')
+        if database_options['sslmode'] not in {'require', 'verify-ca', 'verify-full'}:
+            raise ImproperlyConfigured('Production DATABASE_URL must require PostgreSQL TLS.')
+    DATABASE_CONFIG = {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': unquote(parsed_database_url.path.lstrip('/')),
+        'USER': unquote(parsed_database_url.username or ''),
+        'PASSWORD': unquote(parsed_database_url.password or ''),
+        'HOST': parsed_database_url.hostname or '',
+        'PORT': str(database_port or ''),
+        'OPTIONS': database_options,
+        'CONN_MAX_AGE': DATABASE_CONN_MAX_AGE,
+        'CONN_HEALTH_CHECKS': True,
+    }
+else:
+    if IS_PRODUCTION and not all(
+        os.getenv(name)
+        for name in ('DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST')
+    ):
+        raise ImproperlyConfigured(
+            'Set DATABASE_URL or all of DB_NAME, DB_USER, DB_PASSWORD, and DB_HOST for production.'
+        )
+    if IS_PRODUCTION and (
+        os.getenv('DB_HOST', '').strip().lower() in {'localhost', '127.0.0.1', '::1'}
+        or os.getenv('DB_PASSWORD', '').strip() == 'replace-with-your-local-postgres-password'
+    ):
+        raise ImproperlyConfigured('Replace local database settings with production PostgreSQL credentials.')
+    DATABASE_CONFIG = {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': os.getenv('DB_NAME', 'db_lendora'),
         'USER': os.getenv('DB_USER', 'postgres'),
         'PASSWORD': os.getenv('DB_PASSWORD', ''),
         'HOST': os.getenv('DB_HOST', 'localhost'),
         'PORT': os.getenv('DB_PORT', '5432'),
+        'CONN_MAX_AGE': DATABASE_CONN_MAX_AGE,
+        'CONN_HEALTH_CHECKS': True,
     }
-}
+    if IS_PRODUCTION:
+        database_sslmode = os.getenv('DB_SSLMODE', 'require').strip().lower()
+        if database_sslmode not in {'require', 'verify-ca', 'verify-full'}:
+            raise ImproperlyConfigured('DB_SSLMODE must require PostgreSQL TLS in production.')
+        DATABASE_CONFIG['OPTIONS'] = {'sslmode': database_sslmode}
 
-CORS_ALLOWED_ORIGINS = os.getenv(
+DATABASES = {'default': DATABASE_CONFIG}
+
+CORS_ALLOWED_ORIGINS = csv_environment_setting(
     'CORS_ALLOWED_ORIGINS',
-    'http://localhost:5173,http://127.0.0.1:5173',
-).split(',')
+    '' if IS_PRODUCTION else 'http://localhost:5173,http://127.0.0.1:5173',
+)
+CSRF_TRUSTED_ORIGINS = csv_environment_setting('CSRF_TRUSTED_ORIGINS')
+if IS_PRODUCTION and any(
+    not origin.startswith('https://')
+    for origin in CORS_ALLOWED_ORIGINS + CSRF_TRUSTED_ORIGINS
+):
+    raise ImproperlyConfigured('Production CORS and CSRF trusted origins must use HTTPS.')
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
@@ -104,10 +231,26 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 12,
+    'DEFAULT_THROTTLE_RATES': {
+        'ai_image': '10/hour',
+        'ai_description': '30/hour',
+        'ai_search': '60/min',
+        'ai_recommendations': '30/hour',
+        'ai_assistant': '20/hour',
+    },
 }
+
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
+GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
+SENTENCE_TRANSFORMER_MODEL = os.getenv(
+    'SENTENCE_TRANSFORMER_MODEL',
+    'sentence-transformers/all-MiniLM-L6-v2',
+)
 
 SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('Bearer',),
+    'ALGORITHM': 'HS256',
+    'SIGNING_KEY': JWT_SIGNING_KEY,
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
     'UPDATE_LAST_LOGIN': True,
@@ -150,16 +293,113 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': (
+            'whitenoise.storage.CompressedManifestStaticFilesStorage'
+            if IS_PRODUCTION
+            else 'django.contrib.staticfiles.storage.StaticFilesStorage'
+        ),
+    },
+}
 MEDIA_URL = '/media/'
-MEDIA_ROOT = BASE_DIR / 'media'
+MEDIA_ROOT_VALUE = os.getenv('MEDIA_ROOT', '').strip()
+MEDIA_ROOT = Path(MEDIA_ROOT_VALUE) if MEDIA_ROOT_VALUE else BASE_DIR / 'media'
+MEDIA_STORAGE = os.getenv('MEDIA_STORAGE', 'local').strip().lower()
+if MEDIA_STORAGE not in {'local', 's3'}:
+    raise ImproperlyConfigured('MEDIA_STORAGE must be either local or s3.')
+if IS_PRODUCTION and MEDIA_STORAGE != 's3':
+    raise ImproperlyConfigured('Configure durable S3-compatible media storage for production uploads.')
+if MEDIA_STORAGE == 's3':
+    AWS_STORAGE_BUCKET_NAME = os.getenv('AWS_STORAGE_BUCKET_NAME', '').strip()
+    AWS_S3_ENDPOINT_URL = os.getenv('AWS_S3_ENDPOINT_URL', '').strip()
+    AWS_S3_REGION_NAME = os.getenv('AWS_S3_REGION_NAME', '').strip()
+    AWS_ACCESS_KEY_ID = os.getenv('AWS_ACCESS_KEY_ID', '').strip()
+    AWS_SECRET_ACCESS_KEY = os.getenv('AWS_SECRET_ACCESS_KEY', '').strip()
+    if not all((
+        AWS_STORAGE_BUCKET_NAME,
+        AWS_S3_ENDPOINT_URL,
+        AWS_S3_REGION_NAME,
+        AWS_ACCESS_KEY_ID,
+        AWS_SECRET_ACCESS_KEY,
+    )):
+        raise ImproperlyConfigured(
+            'S3 media storage requires bucket, endpoint, region, access key, and secret key settings.'
+        )
+    if IS_PRODUCTION and not AWS_S3_ENDPOINT_URL.startswith('https://'):
+        raise ImproperlyConfigured('AWS_S3_ENDPOINT_URL must use HTTPS in production.')
+    AWS_DEFAULT_ACL = None
+    AWS_QUERYSTRING_AUTH = True
+    AWS_QUERYSTRING_EXPIRE = 3600
+    AWS_S3_FILE_OVERWRITE = False
+    AWS_S3_SIGNATURE_VERSION = 's3v4'
+    AWS_S3_ADDRESSING_STYLE = 'path'
+    AWS_S3_OBJECT_PARAMETERS = {'CacheControl': 'private, max-age=3600'}
+    STORAGES['default'] = {'BACKEND': 'storages.backends.s3.S3Storage'}
+
+SECURE_SSL_REDIRECT = IS_PRODUCTION
+SESSION_COOKIE_SECURE = IS_PRODUCTION
+CSRF_COOKIE_SECURE = IS_PRODUCTION
+SECURE_HSTS_SECONDS = 31536000 if IS_PRODUCTION else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = IS_PRODUCTION and boolean_environment_setting(
+    'SECURE_HSTS_INCLUDE_SUBDOMAINS',
+    False,
+)
+SECURE_HSTS_PRELOAD = IS_PRODUCTION and boolean_environment_setting(
+    'SECURE_HSTS_PRELOAD',
+    False,
+)
+if SECURE_HSTS_PRELOAD and not SECURE_HSTS_INCLUDE_SUBDOMAINS:
+    raise ImproperlyConfigured('SECURE_HSTS_PRELOAD requires SECURE_HSTS_INCLUDE_SUBDOMAINS=true.')
+# Production must run behind a trusted proxy that overwrites X-Forwarded-Proto.
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https') if IS_PRODUCTION else None
 
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
+smtp_host = os.getenv('EMAIL_HOST', '').strip()
+try:
+    smtp_port = int(os.getenv('EMAIL_PORT', '587'))
+except ValueError as error:
+    raise ImproperlyConfigured('EMAIL_PORT must be an integer.') from error
+smtp_username = os.getenv('EMAIL_HOST_USER', '').strip()
+smtp_password = os.getenv('EMAIL_HOST_PASSWORD', '')
+smtp_use_tls = boolean_environment_setting('EMAIL_USE_TLS', False)
+smtp_use_ssl = boolean_environment_setting('EMAIL_USE_SSL', False)
+smtp_timeout = 10
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Lendora <noreply@example.com>')
+if smtp_use_tls and smtp_use_ssl:
+    raise ImproperlyConfigured('Choose either EMAIL_USE_TLS or EMAIL_USE_SSL, not both.')
+if IS_PRODUCTION and (not smtp_host or not (smtp_use_tls or smtp_use_ssl)):
+    raise ImproperlyConfigured('Configure an email host and encrypted SMTP for production.')
+
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': (
+            'django.core.mail.backends.smtp.EmailBackend'
+            if IS_PRODUCTION
+            else 'django.core.mail.backends.console.EmailBackend'
+        ),
+        **(
+            {
+                'OPTIONS': {
+                    'host': smtp_host,
+                    'port': smtp_port,
+                    'username': smtp_username,
+                    'password': smtp_password,
+                    'use_tls': smtp_use_tls,
+                    'use_ssl': smtp_use_ssl,
+                    'timeout': smtp_timeout,
+                },
+            }
+            if IS_PRODUCTION
+            else {}
+        ),
     },
 }

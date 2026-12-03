@@ -10,6 +10,8 @@ from rest_framework.views import APIView
 
 from .models import BorrowRequest, Resource
 from .serializers import BorrowRequestSerializer
+from notifications.models import Notification
+from notifications.services import create_notification
 
 
 OPEN_REQUEST_STATUSES = (
@@ -54,10 +56,57 @@ def refresh_request_statuses(queryset):
             updated_status = BorrowRequest.Status.OVERDUE
 
         if updated_status != current_status:
-            BorrowRequest.objects.filter(pk=request_id).update(
-                status=updated_status,
-                updated_at=now,
-            )
+            with transaction.atomic():
+                changed = BorrowRequest.objects.filter(
+                    pk=request_id,
+                    status=current_status,
+                ).update(status=updated_status, updated_at=now)
+                if changed:
+                    borrow_request = BorrowRequest.objects.select_related(
+                        'resource',
+                        'resource__owner',
+                        'borrower',
+                    ).get(pk=request_id)
+                    if updated_status == BorrowRequest.Status.ACTIVE:
+                        for user, message in (
+                            (
+                                borrow_request.borrower,
+                                f'Your borrowing period for {borrow_request.resource.title} has started.',
+                            ),
+                            (
+                                borrow_request.resource.owner,
+                                f'The borrowing period for {borrow_request.resource.title} has started.',
+                            ),
+                        ):
+                            create_notification(
+                                user=user,
+                                title='Collection confirmed',
+                                message=message,
+                                notification_type=Notification.Type.COLLECTION_CONFIRMED,
+                                related_object=borrow_request,
+                                link=f'/borrow-requests/{request_id}',
+                                dedupe_key=f'borrow-request:{request_id}:collection-confirmed',
+                            )
+                    elif updated_status == BorrowRequest.Status.OVERDUE:
+                        for user, message in (
+                            (
+                                borrow_request.borrower,
+                                f'{borrow_request.resource.title} is overdue. Please arrange its return.',
+                            ),
+                            (
+                                borrow_request.resource.owner,
+                                f'{borrow_request.resource.title} has not been returned by the expected date.',
+                            ),
+                        ):
+                            create_notification(
+                                user=user,
+                                title='Resource is overdue',
+                                message=message,
+                                notification_type=Notification.Type.OVERDUE_RESOURCE,
+                                related_object=borrow_request,
+                                link=f'/borrow-requests/{request_id}',
+                                dedupe_key=f'borrow-request:{request_id}:overdue:{user.pk}',
+                            )
         if updated_status in (
             BorrowRequest.Status.ACTIVE,
             BorrowRequest.Status.RETURN_REQUESTED,
@@ -129,7 +178,15 @@ class BorrowRequestListCreateView(generics.ListCreateAPIView):
                     raise ValidationError({
                         'resource_id': 'This resource is not currently available.',
                     })
-                serializer.save(resource=resource, borrower=self.request.user)
+                borrow_request = serializer.save(resource=resource, borrower=self.request.user)
+                create_notification(
+                    user=resource.owner,
+                    title='New borrow request',
+                    message=f'A neighbor requested to borrow {resource.title}.',
+                    notification_type=Notification.Type.BORROW_REQUEST_RECEIVED,
+                    related_object=borrow_request,
+                    link=f'/borrow-requests/{borrow_request.pk}',
+                )
         except IntegrityError as error:
             raise ValidationError({
                 'resource_id': 'You already have an open request for this resource.',
@@ -152,9 +209,12 @@ class BorrowRequestDetailView(generics.RetrieveAPIView):
     queryset = request_queryset()
 
     def get_queryset(self):
-        queryset = self.queryset.filter(
-            Q(borrower=self.request.user) | Q(resource__owner=self.request.user),
-        )
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            queryset = self.queryset
+        else:
+            queryset = self.queryset.filter(
+                Q(borrower=self.request.user) | Q(resource__owner=self.request.user),
+            )
         refresh_request_statuses(queryset)
         return queryset
 
@@ -182,6 +242,7 @@ class BorrowRequestActionView(APIView):
                 pk=visible_request.pk,
             )
             today = timezone.localdate()
+            notifications = []
 
             if action == 'approve':
                 if borrow_request.status != BorrowRequest.Status.PENDING:
@@ -207,14 +268,32 @@ class BorrowRequestActionView(APIView):
                 if overlaps.exists():
                     raise RequestConflict()
                 borrow_request.status = BorrowRequest.Status.APPROVED
+                notifications.append((
+                    borrow_request.borrower,
+                    Notification.Type.BORROW_REQUEST_APPROVED,
+                    'Borrow request approved',
+                    f'Your request to borrow {resource.title} was approved.',
+                ))
             elif action == 'reject':
                 if borrow_request.status != BorrowRequest.Status.PENDING:
                     raise ValidationError({'status': 'Only pending requests can be rejected.'})
                 borrow_request.status = BorrowRequest.Status.REJECTED
+                notifications.append((
+                    borrow_request.borrower,
+                    Notification.Type.BORROW_REQUEST_REJECTED,
+                    'Borrow request declined',
+                    f'Your request to borrow {resource.title} was declined.',
+                ))
             elif action == 'cancel':
                 if borrow_request.status != BorrowRequest.Status.PENDING:
                     raise ValidationError({'status': 'Only pending requests can be cancelled.'})
                 borrow_request.status = BorrowRequest.Status.CANCELLED
+                notifications.append((
+                    resource.owner,
+                    Notification.Type.BORROW_REQUEST_CANCELLED,
+                    'Borrow request cancelled',
+                    f'The request to borrow {resource.title} was cancelled.',
+                ))
             elif action == 'start':
                 if borrow_request.status != BorrowRequest.Status.APPROVED:
                     raise ValidationError({'status': 'Only approved requests can be started.'})
@@ -228,6 +307,36 @@ class BorrowRequestActionView(APIView):
                     borrow_request.status = BorrowRequest.Status.ACTIVE
                 resource.availability_status = Resource.Availability.BORROWED
                 resource.save(update_fields=('availability_status', 'updated_at'))
+                if borrow_request.status == BorrowRequest.Status.ACTIVE:
+                    notifications.extend((
+                        (
+                            borrow_request.borrower,
+                            Notification.Type.COLLECTION_CONFIRMED,
+                            'Collection confirmed',
+                            f'Your borrowing period for {resource.title} has started.',
+                        ),
+                        (
+                            resource.owner,
+                            Notification.Type.COLLECTION_CONFIRMED,
+                            'Collection confirmed',
+                            f'The borrowing period for {resource.title} has started.',
+                        ),
+                    ))
+                else:
+                    notifications.extend((
+                        (
+                            borrow_request.borrower,
+                            Notification.Type.OVERDUE_RESOURCE,
+                            'Resource is overdue',
+                            f'{resource.title} is overdue. Please arrange its return.',
+                        ),
+                        (
+                            resource.owner,
+                            Notification.Type.OVERDUE_RESOURCE,
+                            'Resource is overdue',
+                            f'{resource.title} has not been returned by the expected date.',
+                        ),
+                    ))
             elif action == 'return':
                 if borrow_request.status not in (
                     BorrowRequest.Status.ACTIVE,
@@ -237,12 +346,24 @@ class BorrowRequestActionView(APIView):
                         'status': 'Only active or overdue borrowings can be returned.',
                     })
                 borrow_request.status = BorrowRequest.Status.RETURN_REQUESTED
+                notifications.append((
+                    resource.owner,
+                    Notification.Type.RETURN_REQUEST_RECEIVED,
+                    'Return requested',
+                    f'The borrower has requested to return {resource.title}.',
+                ))
             elif action == 'complete':
                 if borrow_request.status != BorrowRequest.Status.RETURN_REQUESTED:
                     raise ValidationError({
                         'status': 'Only return-requested borrowings can be completed.',
                     })
                 borrow_request.status = BorrowRequest.Status.COMPLETED
+                notifications.append((
+                    borrow_request.borrower,
+                    Notification.Type.ITEM_RETURNED,
+                    'Item marked returned',
+                    f'The lender confirmed that {resource.title} was returned.',
+                ))
                 if resource.availability_status == Resource.Availability.BORROWED:
                     resource.availability_status = Resource.Availability.AVAILABLE
                     resource.save(update_fields=('availability_status', 'updated_at'))
@@ -250,6 +371,15 @@ class BorrowRequestActionView(APIView):
                 raise ValidationError({'action': 'Unknown borrowing request action.'})
 
             borrow_request.save(update_fields=('status', 'updated_at'))
+            for user, notification_type, title, message in notifications:
+                create_notification(
+                    user=user,
+                    title=title,
+                    message=message,
+                    notification_type=notification_type,
+                    related_object=borrow_request,
+                    link=f'/borrow-requests/{borrow_request.pk}',
+                )
             refresh_request_statuses(
                 BorrowRequest.objects.filter(pk=borrow_request.pk),
             )
