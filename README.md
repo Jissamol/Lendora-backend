@@ -15,7 +15,7 @@
    .\env\Scripts\python.exe manage.py runserver
    ```
 
-The local `.env` file contains the development settings. Development defaults to `DEBUG=True`, localhost hosts, and a process-generated signing key when `DJANGO_SECRET_KEY` is blank. Use stable local keys if you need sessions or tokens to survive a restart.
+The local `.env` file must set `DJANGO_ENV=development` explicitly. Development defaults to `DEBUG=True`, localhost hosts, and a process-generated signing key when `DJANGO_SECRET_KEY` is blank. Django refuses to start if `DJANGO_ENV` is missing; use stable local keys if you need sessions or tokens to survive a restart.
 
 ## Production settings
 

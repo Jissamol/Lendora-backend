@@ -22,7 +22,9 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 
-DJANGO_ENV = os.getenv('DJANGO_ENV', 'development').strip().lower()
+DJANGO_ENV = os.getenv('DJANGO_ENV', '').strip().lower()
+if not DJANGO_ENV:
+    raise ImproperlyConfigured('Set DJANGO_ENV explicitly to development or production.')
 if DJANGO_ENV not in {'development', 'production'}:
     raise ImproperlyConfigured('DJANGO_ENV must be either development or production.')
 IS_PRODUCTION = DJANGO_ENV == 'production'
