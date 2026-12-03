@@ -1,6 +1,15 @@
+from datetime import date, timedelta
+from io import BytesIO
+from tempfile import TemporaryDirectory
+
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from PIL import Image
 from rest_framework import status
 from rest_framework.test import APITestCase
+
+from resources.models import BorrowRequest, Category, Resource
 
 
 class SignupApiTests(APITestCase):
@@ -224,3 +233,198 @@ class PreferredLocationApiTests(APITestCase):
 
         self.assertEqual(missing_pair.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(out_of_range.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ProfileApiTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.media_dir = TemporaryDirectory()
+        cls.media_settings = override_settings(MEDIA_ROOT=cls.media_dir.name)
+        cls.media_settings.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.media_settings.disable()
+        cls.media_dir.cleanup()
+        super().tearDownClass()
+
+    def setUp(self):
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            username='profile-owner@example.com',
+            email='profile-owner@example.com',
+            password='strong-password-123',
+            first_name='Profile Owner',
+            role=user_model.Role.BORROWER,
+        )
+        self.other_user = user_model.objects.create_user(
+            username='profile-other@example.com',
+            email='profile-other@example.com',
+            password='strong-password-123',
+            first_name='Other Member',
+            role=user_model.Role.LENDER,
+        )
+        self.category = Category.objects.create(name='Profile tools')
+
+    def image_upload(self, name='avatar.png'):
+        content = BytesIO()
+        Image.new('RGB', (2, 2), color='green').save(content, format='PNG')
+        return SimpleUploadedFile(name, content.getvalue(), content_type='image/png')
+
+    def create_resource(self, owner, title, availability=Resource.Availability.AVAILABLE):
+        return Resource.objects.create(
+            owner=owner,
+            title=title,
+            description='A profile test resource.',
+            category=self.category,
+            condition=Resource.Condition.GOOD,
+            location='Kochi',
+            city='Kochi',
+            availability_status=availability,
+        )
+
+    def create_request(self, resource, borrower, request_status):
+        return BorrowRequest.objects.create(
+            resource=resource,
+            borrower=borrower,
+            start_date=date.today(),
+            expected_return_date=date.today() + timedelta(days=2),
+            message='A profile activity test.',
+            status=request_status,
+        )
+
+    def test_self_profile_requires_authentication_and_exposes_only_profile_fields(self):
+        self.assertEqual(self.client.get('/api/profile/').status_code, status.HTTP_401_UNAUTHORIZED)
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get('/api/profile/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['email'], self.user.email)
+        self.assertEqual(response.data['full_name'], 'Profile Owner')
+        for field in ('password', 'role', 'is_staff', 'is_superuser', 'last_login'):
+            self.assertNotIn(field, response.data)
+
+    def test_profile_update_changes_only_authenticated_users_profile(self):
+        self.client.force_authenticate(self.user)
+        response = self.client.patch(
+            '/api/profile/update/',
+            {
+                'full_name': 'Updated Profile Name',
+                'email': 'updated-profile@example.com',
+                'phone_number': '+1 (415) 555-0132',
+                'bio': 'Sharing tools with my neighbors.',
+                'city': 'Oakland',
+                'location': 'Temescal',
+                'role': 'lender',
+                'is_staff': True,
+                'is_superuser': True,
+                'password': 'attacker-chosen-password',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['email'], 'updated-profile@example.com')
+        self.assertEqual(response.data['full_name'], 'Updated Profile Name')
+        self.assertEqual(response.data['phone_number'], '+1 (415) 555-0132')
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.username, 'updated-profile@example.com')
+        self.assertEqual(self.user.role, get_user_model().Role.BORROWER)
+        self.assertFalse(self.user.is_staff)
+        self.assertFalse(self.user.is_superuser)
+        self.assertTrue(self.user.check_password('strong-password-123'))
+        self.client.force_authenticate(user=None)
+        login_response = self.client.post(
+            '/api/auth/login/',
+            {'username': 'updated-profile@example.com', 'password': 'strong-password-123'},
+            format='json',
+        )
+        self.assertEqual(login_response.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(self.other_user)
+        other_response = self.client.patch(
+            '/api/profile/update/',
+            {'full_name': 'Updated Other Member'},
+            format='json',
+        )
+        self.assertEqual(other_response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.get_full_name(), 'Updated Profile Name')
+
+    def test_profile_update_validates_email_phone_and_image(self):
+        user_model = get_user_model()
+        user_model.objects.create_user(
+            username='taken@example.com',
+            email='taken@example.com',
+            password='strong-password-123',
+        )
+        self.client.force_authenticate(self.user)
+
+        duplicate_email = self.client.patch(
+            '/api/profile/update/',
+            {'email': 'TAKEN@example.com'},
+            format='json',
+        )
+        invalid_phone = self.client.patch(
+            '/api/profile/update/',
+            {'phone_number': 'call me'},
+            format='json',
+        )
+        invalid_image = self.client.patch(
+            '/api/profile/update/',
+            {'profile_picture': SimpleUploadedFile(
+                'not-an-image.png',
+                b'not an image',
+                content_type='image/png',
+            )},
+            format='multipart',
+        )
+        valid_image = self.client.patch(
+            '/api/profile/update/',
+            {'profile_picture': self.image_upload()},
+            format='multipart',
+        )
+
+        self.assertEqual(duplicate_email.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid_phone.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid_image.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(valid_image.status_code, status.HTTP_200_OK)
+        self.assertTrue(valid_image.data['profile_picture'].endswith('.png'))
+
+    def test_public_profile_excludes_private_data_and_unavailable_resources(self):
+        available = self.create_resource(self.user, 'Available public item')
+        self.create_resource(
+            self.user,
+            'Unavailable private item',
+            availability=Resource.Availability.UNAVAILABLE,
+        )
+        self.user.phone_number = '+1 415 555 0132'
+        self.user.location = 'Private home location'
+        self.user.city = 'Oakland'
+        self.user.save()
+
+        response = self.client.get(f'/api/users/{self.user.pk}/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['full_name'], 'Profile Owner')
+        self.assertEqual(response.data['city'], 'Oakland')
+        self.assertEqual(response.data['listed_resources_count'], 1)
+        self.assertEqual([item['id'] for item in response.data['listed_resources']], [available.pk])
+        for field in ('email', 'phone_number', 'location', 'role', 'is_staff', 'is_superuser', 'activity'):
+            self.assertNotIn(field, response.data)
+
+    def test_private_activity_counts_are_available_only_on_own_profile(self):
+        own_resource = self.create_resource(self.user, 'Lent resource')
+        borrowed_resource = self.create_resource(self.other_user, 'Borrowed resource')
+        self.create_request(own_resource, self.other_user, BorrowRequest.Status.COMPLETED)
+        self.create_request(borrowed_resource, self.user, BorrowRequest.Status.COMPLETED)
+        self.client.force_authenticate(self.user)
+
+        own_profile = self.client.get('/api/profile/')
+        public_profile = self.client.get(f'/api/users/{self.user.pk}/')
+
+        self.assertEqual(own_profile.data['activity']['lending']['completed_count'], 1)
+        self.assertEqual(own_profile.data['activity']['borrowing']['completed_count'], 1)
+        self.assertNotIn('activity', public_profile.data)

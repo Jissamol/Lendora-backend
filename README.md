@@ -31,6 +31,18 @@ The authentication API is available at `/api/auth/signup/` and `/api/auth/login/
 
 Signed-in users can read or update their own saved discovery location at `GET`, `PUT`, or `PATCH /api/auth/location/`. The private response contains `latitude`, `longitude`, `city`, and `state`; no other account can read it. Location is optional and is never needed to browse resources.
 
+## User profiles
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/profile/` | Read the authenticated user's private profile and activity summary |
+| `PATCH` | `/api/profile/update/` | Update the authenticated user's profile |
+| `GET` | `/api/users/{id}/` | Read a public member profile |
+
+Profile updates accept JSON or multipart form data. Fields include `full_name`, `email`, `phone_number`, `bio` (500 characters maximum), `city`, `location`, `profile_picture`, and `remove_profile_picture`. Profile pictures must be valid JPEG, PNG, or WebP images no larger than 5 MB. Updating email also updates the login name. Role and administrator fields are never writable through this API.
+
+The private profile contains contact/location fields, a listing count and up to six of the user's listings, plus aggregate lending/borrowing request counts. The public profile includes only display name, profile picture, bio, city, joined date, and up to six available listings. Public responses do not include email, phone, private location, role, or borrowing activity. Member ratings and recent reviews are available through `/api/profiles/{user_id}/reviews/`.
+
 ## Resource management API
 
 Resource endpoints use the existing JWT authentication (`Authorization: Bearer <access-token>`). Browsing resources and listing categories are public; creating a resource requires authentication. Members can update or delete their own resources, while staff administrators can manage all resources and categories. Regular members see available resources and their own listings; `/api/resources/my-resources/` always returns only the authenticated member's listings.
