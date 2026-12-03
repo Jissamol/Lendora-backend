@@ -310,6 +310,12 @@ STORAGES = {
 MEDIA_URL = '/media/'
 MEDIA_ROOT_VALUE = os.getenv('MEDIA_ROOT', '').strip()
 MEDIA_ROOT = Path(MEDIA_ROOT_VALUE) if MEDIA_ROOT_VALUE else BASE_DIR / 'media'
+REPORT_EVIDENCE_ROOT_VALUE = os.getenv('REPORT_EVIDENCE_ROOT', '').strip()
+REPORT_EVIDENCE_ROOT = (
+    Path(REPORT_EVIDENCE_ROOT_VALUE)
+    if REPORT_EVIDENCE_ROOT_VALUE
+    else BASE_DIR / 'private_media' / 'reports'
+)
 MEDIA_STORAGE = os.getenv('MEDIA_STORAGE', 'local').strip().lower()
 if MEDIA_STORAGE not in {'local', 's3'}:
     raise ImproperlyConfigured('MEDIA_STORAGE must be either local or s3.')

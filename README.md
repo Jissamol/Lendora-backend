@@ -70,6 +70,12 @@ Public `location` values are approximate neighborhood/town names; the API reject
 
 Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner. Favorites are private to the signed-in account.
 
+## Reports and disputes
+
+Authenticated members can submit listing, suspicious-account, transaction, or general platform reports with up to five JPEG, PNG, or WebP evidence images (5 MB each). `GET /api/reports/` lists only the signed-in member's reports; `GET /api/reports/{id}/` is limited to the submitter or an administrator. Submit with `POST /api/reports/` using `category`, `description`, and optional `resource_id`, `reported_user_id`, `borrow_request_id`, and repeated `evidence` image fields. Evidence is stored privately and is streamed only through `GET /api/reports/{id}/evidence/{evidence_id}/` after ownership/admin authorization.
+
+Administrators use `GET /api/admin/reports/?status=pending` and `PATCH /api/admin/reports/{id}/` with `status` (`pending`, `under_review`, `resolved`, or `rejected`) and optional `admin_response`. New reports notify active administrators and notify the submitter when their status or response is updated. Existing resource-listing report and borrowing-dispute routes remain supported.
+
 ## Location discovery
 
 The resource browser provides list/map views using Leaflet and OpenStreetMap tiles. It uses public rounded map coordinates; missing coordinates simply omit a listing's marker while keeping its list card. Users can choose a point on the map, enter coordinates, or explicitly grant browser geolocation. Only authenticated users can save a preferred location, and the saved value is private to that account. No geocoding service is called; the app therefore makes no Nominatim requests. Map tile attribution is shown in the UI; production deployments should review the OpenStreetMap tile usage policy and use a suitable tile provider for expected traffic.

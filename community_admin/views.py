@@ -13,7 +13,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from resources.models import BorrowRequest, Category, Resource, ResourceReport
+from notifications.models import Notification
+from notifications.services import create_notification
+from resources.models import BorrowRequest, Category, Report, Resource, ResourceReport
+from resources.report_serializers import AdminReportUpdateSerializer, ReportSerializer
 
 from .models import AdminActionLog, BorrowingDispute
 from .permissions import IsCommunityAdmin
@@ -121,6 +124,11 @@ class AdminDashboardView(APIView):
             status__in=(BorrowingDispute.Status.OPEN, BorrowingDispute.Status.INVESTIGATING),
         ).count()
         open_report_count = ResourceReport.objects.filter(status=ResourceReport.Status.OPEN).count()
+        community_report_count = Report.objects.filter(is_legacy_listing_report=False).count()
+        open_community_report_count = Report.objects.filter(
+            is_legacy_listing_report=False,
+            status__in=(Report.Status.PENDING, Report.Status.UNDER_REVIEW),
+        ).count()
         return Response({
             'stats': {
                 'total_users': User.objects.count(),
@@ -145,6 +153,8 @@ class AdminDashboardView(APIView):
                     status=ResourceReport.Status.OPEN,
                 ).values('resource_id').distinct().count(),
                 'open_listing_reports': open_report_count,
+                'community_reports': community_report_count,
+                'open_community_reports': open_community_report_count,
                 'open_disputes': open_disputes,
             },
             'monthly': monthly,
@@ -258,7 +268,11 @@ class ReactivateUserView(AdminUserStatusView):
 class AdminResourceReportListView(generics.ListAPIView):
     permission_classes = (IsCommunityAdmin,)
     serializer_class = AdminResourceReportSerializer
-    queryset = ResourceReport.objects.select_related('resource', 'reporter', 'reviewed_by')
+    queryset = ResourceReport.objects.filter(is_legacy_listing_report=True).select_related(
+        'resource',
+        'reporter',
+        'reviewed_by',
+    )
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -281,7 +295,7 @@ class AdminResourceReportListView(generics.ListAPIView):
 class AdminResourceReportUpdateView(generics.UpdateAPIView):
     permission_classes = (IsCommunityAdmin,)
     serializer_class = AdminResourceReportUpdateSerializer
-    queryset = ResourceReport.objects.all()
+    queryset = ResourceReport.objects.filter(is_legacy_listing_report=True)
 
     def perform_update(self, serializer):
         with transaction.atomic():
@@ -293,6 +307,68 @@ class AdminResourceReportUpdateView(generics.UpdateAPIView):
                 report.pk,
                 f'Updated listing report #{report.pk} to {report.status}.',
             )
+
+
+class AdminReportListView(generics.ListAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = ReportSerializer
+    queryset = Report.objects.filter(is_legacy_listing_report=False).select_related(
+        'reporter',
+        'reported_user',
+        'resource',
+        'borrow_request__resource',
+    ).prefetch_related('evidence')
+    pagination_class = PageNumberPagination
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        status_value = self.request.query_params.get('status', '').strip()
+        search = self.request.query_params.get('search', '').strip()
+        if status_value and status_value not in (
+            Report.Status.PENDING,
+            Report.Status.UNDER_REVIEW,
+            Report.Status.RESOLVED,
+            Report.Status.REJECTED,
+        ):
+            raise ValidationError({'status': 'Choose a valid report status.'})
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        if search:
+            queryset = queryset.filter(
+                Q(reason__icontains=search)
+                | Q(details__icontains=search)
+                | Q(reporter__email__icontains=search)
+                | Q(reported_user__email__icontains=search)
+                | Q(resource_title__icontains=search)
+            )
+        return queryset
+
+
+class AdminReportUpdateView(generics.UpdateAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminReportUpdateSerializer
+    queryset = Report.objects.filter(is_legacy_listing_report=False).select_related('reporter')
+
+    def perform_update(self, serializer):
+        previous_status = self.get_object().status
+        with transaction.atomic():
+            report = serializer.save(reviewed_by=self.request.user, reviewed_at=timezone.now())
+            record_admin_action(
+                self.request.user,
+                'report.update',
+                'report',
+                report.pk,
+                f'Updated report #{report.pk} to {report.status}.',
+            )
+            if report.status != previous_status or report.moderation_note:
+                create_notification(
+                    user=report.reporter,
+                    title='Your report was updated',
+                    message=f'Your {report.get_category_display().lower()} report is now {report.get_status_display().lower()}.',
+                    notification_type=Notification.Type.REPORT_STATUS_UPDATED,
+                    related_object=report,
+                    link='/my-reports',
+                )
 
 
 class BorrowingDisputeListCreateView(APIView):

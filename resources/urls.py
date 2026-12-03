@@ -19,6 +19,7 @@ from .borrowing_views import (
     IncomingBorrowRequestListView,
 )
 from .review_views import ResourceReportCreateView, ResourceReviewListCreateView
+from .report_views import ReportDetailView, ReportEvidenceView, ReportListCreateView
 from .user_review_views import (
     AdminUserReviewModerationView,
     AdminUserReviewReportListView,
@@ -33,6 +34,13 @@ router = DefaultRouter()
 router.register('categories', CategoryViewSet, basename='category')
 
 urlpatterns = [
+    path('reports/', ReportListCreateView.as_view(), name='reports'),
+    path('reports/<int:pk>/', ReportDetailView.as_view(), name='report-detail'),
+    path(
+        'reports/<int:report_id>/evidence/<int:evidence_id>/',
+        ReportEvidenceView.as_view(),
+        name='report-evidence',
+    ),
     path(
         'admin/review-reports/',
         AdminUserReviewReportListView.as_view(),
