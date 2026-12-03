@@ -47,13 +47,18 @@ The private profile contains contact/location fields, a listing count and up to 
 
 Resource endpoints use the existing JWT authentication (`Authorization: Bearer <access-token>`). Browsing resources and listing categories are public; creating a resource requires authentication. Members can update or delete their own resources, while staff administrators can manage all resources and categories. Regular members see available resources and their own listings; `/api/resources/my-resources/` always returns only the authenticated member's listings.
 
+The canonical wishlist API is `GET /api/favourites/`, `POST` or `DELETE /api/favourites/{resource_id}/`, and authenticated `GET /api/favourites/check/{resource_id}/`. The earlier `/api/resources/favorites/` and `/api/resources/{resource_id}/favorite/` paths remain supported for compatibility. Favorites belong to the authenticated user, duplicate saves are idempotent, and users cannot save their own resources. New favorites are accepted only while a resource is available; previously saved resources remain visible with their current availability so they can be removed later. Resource list/detail payloads include `is_favorite` for the current user.
+
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `GET`, `POST` | `/api/resources/` | Browse resources or create one |
 | `GET` | `/api/resources/my-resources/` | List the signed-in member's resources |
-| `GET` | `/api/resources/favorites/` | List the signed-in member's available favorites |
+| `GET` | `/api/favourites/` | List the signed-in member's saved resources |
+| `POST`, `DELETE` | `/api/favourites/{resource_id}/` | Save or remove a resource from the signed-in member's favourites |
+| `GET` | `/api/favourites/check/{resource_id}/` | Check whether the signed-in member has saved a resource |
+| `GET` | `/api/resources/favorites/` | Legacy alias for the saved-resource list |
+| `POST`, `DELETE` | `/api/resources/{resource_id}/favorite/` | Legacy aliases for save/remove |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/resources/{id}/` | Read or manage a resource |
-| `POST`, `DELETE` | `/api/resources/{id}/favorite/` | Save or remove a favorite |
 | `GET`, `POST` | `/api/resources/{id}/images/` | List or upload resource images |
 | `DELETE` | `/api/resources/{id}/images/{image_id}/` | Remove a resource image |
 | `GET`, `POST` | `/api/categories/` | List categories or create one as an admin |
@@ -63,7 +68,7 @@ Resource list endpoints are paginated (`count`, `next`, `previous`, `results`; 1
 
 Public `location` values are approximate neighborhood/town names; the API rejects common street-address, unit, and postal-code formats. Resources also support optional `city` and `state` fields. Lender responses include a display name only; email and user IDs are not exposed. Image uploads use multipart form data, the repeated `images` field, and accept JPEG, PNG, or WebP up to 5 MB each (maximum 8 images per resource). The API validates image contents, not only file extensions. Local development serves uploaded files from `/media/`; configure durable media storage or a media proxy before production deployment.
 
-Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner. Favorites are private to the signed-in account and can be saved only for currently available resources.
+Resource fields include `condition` values `new`, `like_new`, `good`, `fair`; availability values `available`, `unavailable`, `pending`, `borrowed`; and optional `minimum_lending_days` / `maximum_lending_days`. The API assigns resource ownership from the authenticated user and ignores any client-supplied owner. Favorites are private to the signed-in account.
 
 ## Location discovery
 

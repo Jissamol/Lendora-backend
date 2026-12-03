@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     CategoryViewSet,
     MyResourcesListView,
+    ResourceFavoriteCheckView,
     ResourceFavoriteView,
     ResourceFavoritesListView,
     ResourceDetailView,
@@ -83,6 +84,17 @@ urlpatterns = [
         name='borrow-request-detail',
     ),
     path('resources/', ResourceListCreateView.as_view(), name='resource-list'),
+    path('favourites/', ResourceFavoritesListView.as_view(), name='favourites'),
+    path(
+        'favourites/check/<int:resource_id>/',
+        ResourceFavoriteCheckView.as_view(),
+        name='favourite-check',
+    ),
+    path(
+        'favourites/<int:resource_id>/',
+        ResourceFavoriteView.as_view(),
+        name='favourite-detail',
+    ),
     path(
         'resources/<int:resource_id>/reviews/',
         ResourceReviewListCreateView.as_view(),
