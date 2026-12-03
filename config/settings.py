@@ -214,6 +214,17 @@ else:
 
 DATABASES = {'default': DATABASE_CONFIG}
 
+CACHES = {
+    'default': {
+        'BACKEND': (
+            'django.core.cache.backends.db.DatabaseCache'
+            if IS_PRODUCTION
+            else 'django.core.cache.backends.locmem.LocMemCache'
+        ),
+        'LOCATION': 'django_cache' if IS_PRODUCTION else 'lendora-development-cache',
+    },
+}
+
 CORS_ALLOWED_ORIGINS = csv_environment_setting(
     'CORS_ALLOWED_ORIGINS',
     '' if IS_PRODUCTION else 'http://localhost:5173,http://127.0.0.1:5173',
@@ -224,6 +235,18 @@ if IS_PRODUCTION and any(
     for origin in CORS_ALLOWED_ORIGINS + CSRF_TRUSTED_ORIGINS
 ):
     raise ImproperlyConfigured('Production CORS and CSRF trusted origins must use HTTPS.')
+
+FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173').strip().rstrip('/')
+frontend_url_parts = urlparse(FRONTEND_URL)
+if (
+    not frontend_url_parts.scheme
+    or not frontend_url_parts.netloc
+    or frontend_url_parts.path not in ('', '/')
+    or frontend_url_parts.query
+    or frontend_url_parts.fragment
+    or (IS_PRODUCTION and frontend_url_parts.scheme != 'https')
+):
+    raise ImproperlyConfigured('FRONTEND_URL must be a frontend origin; production requires HTTPS.')
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
@@ -237,6 +260,9 @@ REST_FRAMEWORK = {
         'ai_search': '60/min',
         'ai_recommendations': '30/hour',
         'ai_assistant': '20/hour',
+        'auth_signup': '10/hour',
+        'auth_verification': '5/hour',
+        'auth_password_reset': '5/hour',
     },
 }
 
@@ -379,33 +405,24 @@ smtp_password = os.getenv('EMAIL_HOST_PASSWORD', '')
 smtp_use_tls = boolean_environment_setting('EMAIL_USE_TLS', False)
 smtp_use_ssl = boolean_environment_setting('EMAIL_USE_SSL', False)
 smtp_timeout = 10
+AUTH_EMAIL_REQUEST_COOLDOWN_SECONDS = 60
+try:
+    EMAIL_VERIFICATION_TIMEOUT_SECONDS = int(os.getenv('EMAIL_VERIFICATION_TIMEOUT_SECONDS', '86400'))
+    PASSWORD_RESET_TIMEOUT = int(os.getenv('PASSWORD_RESET_TIMEOUT_SECONDS', '3600'))
+except ValueError as error:
+    raise ImproperlyConfigured('Authentication email timeouts must be integers.') from error
+if EMAIL_VERIFICATION_TIMEOUT_SECONDS <= 0 or PASSWORD_RESET_TIMEOUT <= 0:
+    raise ImproperlyConfigured('Authentication email timeouts must be positive.')
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Lendora <noreply@example.com>')
 if smtp_use_tls and smtp_use_ssl:
     raise ImproperlyConfigured('Choose either EMAIL_USE_TLS or EMAIL_USE_SSL, not both.')
 if IS_PRODUCTION and (not smtp_host or not (smtp_use_tls or smtp_use_ssl)):
     raise ImproperlyConfigured('Configure an email host and encrypted SMTP for production.')
-
-MAILERS = {
-    'default': {
-        'BACKEND': (
-            'django.core.mail.backends.smtp.EmailBackend'
-            if IS_PRODUCTION
-            else 'django.core.mail.backends.console.EmailBackend'
-        ),
-        **(
-            {
-                'OPTIONS': {
-                    'host': smtp_host,
-                    'port': smtp_port,
-                    'username': smtp_username,
-                    'password': smtp_password,
-                    'use_tls': smtp_use_tls,
-                    'use_ssl': smtp_use_ssl,
-                    'timeout': smtp_timeout,
-                },
-            }
-            if IS_PRODUCTION
-            else {}
-        ),
-    },
-}
+EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+EMAIL_HOST = smtp_host
+EMAIL_PORT = smtp_port
+EMAIL_HOST_USER = smtp_username
+EMAIL_HOST_PASSWORD = smtp_password
+EMAIL_USE_TLS = smtp_use_tls
+EMAIL_USE_SSL = smtp_use_ssl
+EMAIL_TIMEOUT = smtp_timeout

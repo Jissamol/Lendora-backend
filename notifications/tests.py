@@ -111,15 +111,21 @@ class NotificationWorkflowTests(APITestCase):
         )
         refresh_request_statuses(BorrowRequest.objects.filter(pk=borrow_request.pk))
         borrow_request.refresh_from_db()
+        self.assertEqual(borrow_request.status, BorrowRequest.Status.APPROVED)
+        self.assertFalse(Notification.objects.filter(
+            notification_type=Notification.Type.COLLECTION_CONFIRMED,
+            related_object_id=borrow_request.pk,
+        ).exists())
+
+        self.client.force_authenticate(self.borrower)
+        collected = self.client.post(f'/api/borrow-requests/{borrow_request.pk}/start/')
+        borrow_request.refresh_from_db()
+        self.assertEqual(collected.status_code, status.HTTP_200_OK)
         self.assertEqual(borrow_request.status, BorrowRequest.Status.ACTIVE)
-        self.assertTrue(Notification.objects.filter(
-            user=self.lender,
+        self.assertEqual(Notification.objects.filter(
             notification_type=Notification.Type.COLLECTION_CONFIRMED,
-        ).exists())
-        self.assertTrue(Notification.objects.filter(
-            user=self.borrower,
-            notification_type=Notification.Type.COLLECTION_CONFIRMED,
-        ).exists())
+            related_object_id=borrow_request.pk,
+        ).count(), 2)
 
         create_borrowing_reminders()
         create_borrowing_reminders()

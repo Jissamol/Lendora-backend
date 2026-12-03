@@ -9,6 +9,7 @@ class User(AbstractUser):
         LENDER = 'lender', 'Lender'
 
     email = models.EmailField(unique=True)
+    email_verified = models.BooleanField(default=True)
     role = models.CharField(max_length=8, choices=Role.choices, default=Role.BORROWER)
     profile_picture = models.ImageField(upload_to='profiles/%Y/%m/', blank=True, null=True)
     phone_number = models.CharField(max_length=32, blank=True)
