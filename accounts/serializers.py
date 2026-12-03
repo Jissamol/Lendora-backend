@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.db.models import Count, Q
 from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from resources.models import BorrowRequest, Resource
@@ -123,6 +124,10 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         full_name = validated_data.pop('full_name', None)
         remove_picture = validated_data.pop('remove_profile_picture', False)
+        email_changed = (
+            'email' in validated_data
+            and validated_data['email'].casefold() != instance.email.casefold()
+        )
         old_picture = instance.profile_picture
         old_picture_name = old_picture.name if old_picture else None
         if full_name is not None:
@@ -131,6 +136,8 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
             instance.last_name = last_name if separator else ''
         if 'email' in validated_data:
             instance.username = validated_data['email']
+        if email_changed:
+            instance.email_verified = False
         if remove_picture:
             instance.profile_picture = None
         for field, value in validated_data.items():
@@ -155,6 +162,7 @@ class MyProfileSerializer(serializers.ModelSerializer):
             'id',
             'full_name',
             'email',
+            'email_verified',
             'phone_number',
             'bio',
             'city',
@@ -255,6 +263,7 @@ class SignupSerializer(serializers.Serializer):
             first_name=validated_data['first_name'].strip(),
             role=validated_data['role'],
             password=validated_data['password'],
+            email_verified=False,
         )
 
 
@@ -270,6 +279,11 @@ class LoginSerializer(TokenObtainPairSerializer):
 
     def validate(self, attrs):
         data = super().validate(attrs)
+        if not self.user.email_verified:
+            raise AuthenticationFailed(
+                'Verify your email address before logging in.',
+                code='email_not_verified',
+            )
         data['role'] = 'admin' if self.user.is_superuser or self.user.is_staff else self.user.role
         data['access_token'] = data['access']
         data['refresh_token'] = data['refresh']

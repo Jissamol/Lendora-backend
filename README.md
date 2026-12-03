@@ -27,7 +27,16 @@ See the root [deployment guide](../docs/deployment.md) for provider setup, key g
 
 Accounts use the custom `accounts.User` model with unique email addresses and a borrower or lender role. Create an administrator with `.\env\Scripts\python.exe manage.py createsuperuser`. Administrators cannot register through public signup. They sign in through `/api/auth/login/` and open the admin dashboard. Django's `/admin/` site remains available to superusers.
 
-The authentication API is available at `/api/auth/signup/` and `/api/auth/login/`. Lenders, borrowers, and administrators are sent to their own dashboards after signing in.
+The authentication API is available at `/api/auth/signup/` and `/api/auth/login/`. New registrations must verify their email before obtaining JWTs; accounts that existed before this feature are treated as verified. Configure SMTP using the backend environment variables `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS` or `EMAIL_USE_SSL`, and `DEFAULT_FROM_EMAIL`. Set `FRONTEND_URL` to the frontend origin so emailed links return to the correct app. Verification links expire after `EMAIL_VERIFICATION_TIMEOUT_SECONDS` (default 24 hours); password reset links expire after `PASSWORD_RESET_TIMEOUT_SECONDS` (default 1 hour).
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/auth/verify-email/` | Verify an email using the signed `token` from the email link |
+| `POST` | `/api/auth/resend-verification/` | Request another verification email using `email` |
+| `POST` | `/api/auth/password-reset/request/` | Request reset instructions using `email` |
+| `POST` | `/api/auth/password-reset/confirm/` | Set a new password with `uid`, `token`, `new_password`, and `confirm_password` |
+
+Verification and reset links are single-use and are never returned by the API. Resend and reset-request endpoints return the same message whether the address is registered or not. Public mail requests are throttled and per-address cooldowns limit repeat sends. Successful password resets revoke outstanding refresh tokens.
 
 Signed-in users can read or update their own saved discovery location at `GET`, `PUT`, or `PATCH /api/auth/location/`. The private response contains `latitude`, `longitude`, `city`, and `state`; no other account can read it. Location is optional and is never needed to browse resources.
 
