@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     CategoryViewSet,
     MyResourcesListView,
+    ResourceFavoriteCheckView,
     ResourceFavoriteView,
     ResourceFavoritesListView,
     ResourceDetailView,
@@ -18,6 +19,7 @@ from .borrowing_views import (
     IncomingBorrowRequestListView,
 )
 from .review_views import ResourceReportCreateView, ResourceReviewListCreateView
+from .report_views import ReportDetailView, ReportEvidenceView, ReportListCreateView
 from .user_review_views import (
     AdminUserReviewModerationView,
     AdminUserReviewReportListView,
@@ -32,6 +34,13 @@ router = DefaultRouter()
 router.register('categories', CategoryViewSet, basename='category')
 
 urlpatterns = [
+    path('reports/', ReportListCreateView.as_view(), name='reports'),
+    path('reports/<int:pk>/', ReportDetailView.as_view(), name='report-detail'),
+    path(
+        'reports/<int:report_id>/evidence/<int:evidence_id>/',
+        ReportEvidenceView.as_view(),
+        name='report-evidence',
+    ),
     path(
         'admin/review-reports/',
         AdminUserReviewReportListView.as_view(),
@@ -83,6 +92,17 @@ urlpatterns = [
         name='borrow-request-detail',
     ),
     path('resources/', ResourceListCreateView.as_view(), name='resource-list'),
+    path('favourites/', ResourceFavoritesListView.as_view(), name='favourites'),
+    path(
+        'favourites/check/<int:resource_id>/',
+        ResourceFavoriteCheckView.as_view(),
+        name='favourite-check',
+    ),
+    path(
+        'favourites/<int:resource_id>/',
+        ResourceFavoriteView.as_view(),
+        name='favourite-detail',
+    ),
     path(
         'resources/<int:resource_id>/reviews/',
         ResourceReviewListCreateView.as_view(),

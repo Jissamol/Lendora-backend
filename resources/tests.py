@@ -296,17 +296,69 @@ class ResourceApiTests(APITestCase):
 
     def test_authenticated_user_can_save_and_remove_a_favorite(self):
         self.client.force_authenticate(self.other_user)
-        save_response = self.client.post(f'/api/resources/{self.resource.pk}/favorite/')
-        favorites_response = self.client.get('/api/resources/favorites/')
+        save_response = self.client.post(f'/api/favourites/{self.resource.pk}/')
+        duplicate_response = self.client.post(f'/api/resources/{self.resource.pk}/favorite/')
+        check_response = self.client.get(f'/api/favourites/check/{self.resource.pk}/')
+        favorites_response = self.client.get('/api/favourites/')
         remove_response = self.client.delete(f'/api/resources/{self.resource.pk}/favorite/')
         empty_response = self.client.get('/api/resources/favorites/')
 
         self.assertEqual(save_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(duplicate_response.status_code, status.HTTP_200_OK)
+        self.assertTrue(check_response.data['is_favorite'])
         self.assertEqual(favorites_response.data['count'], 1)
         self.assertTrue(favorites_response.data['results'][0]['is_favorite'])
+        self.assertEqual(favorites_response.data['results'][0]['title'], self.resource.title)
+        self.assertEqual(favorites_response.data['results'][0]['category']['name'], self.category.name)
         self.assertEqual(remove_response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertEqual(empty_response.data['count'], 0)
         self.assertFalse(Favorite.objects.filter(user=self.other_user).exists())
+
+    def test_favorite_endpoints_require_authentication(self):
+        self.assertEqual(self.client.get('/api/favourites/').status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(
+            self.client.post(f'/api/favourites/{self.resource.pk}/').status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+        self.assertEqual(
+            self.client.get(f'/api/favourites/check/{self.resource.pk}/').status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    def test_users_cannot_favorite_their_own_resources(self):
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.post(f'/api/favourites/{self.resource.pk}/')
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Favorite.objects.filter(user=self.owner, resource=self.resource).exists())
+
+    def test_check_endpoint_returns_false_for_unfavorited_resource(self):
+        self.client.force_authenticate(self.other_user)
+
+        response = self.client.get(f'/api/favourites/check/{self.resource.pk}/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {'is_favorite': False})
+
+    def test_favorite_list_is_private_and_retains_unavailable_resources(self):
+        self.client.force_authenticate(self.other_user)
+        self.client.post(f'/api/favourites/{self.resource.pk}/')
+        self.resource.availability_status = Resource.Availability.UNAVAILABLE
+        self.resource.save()
+
+        favorite_owner_response = self.client.get('/api/favourites/')
+        self.client.force_authenticate(self.owner)
+        owner_response = self.client.get('/api/favourites/')
+        check_response = self.client.get(f'/api/favourites/check/{self.resource.pk}/')
+
+        self.assertEqual(favorite_owner_response.data['count'], 1)
+        self.assertEqual(
+            favorite_owner_response.data['results'][0]['availability_status'],
+            Resource.Availability.UNAVAILABLE,
+        )
+        self.assertEqual(owner_response.data['count'], 0)
+        self.assertFalse(check_response.data['is_favorite'])
 
     def test_condition_and_availability_filters(self):
         response = self.client.get('/api/resources/?condition=good&availability=available')

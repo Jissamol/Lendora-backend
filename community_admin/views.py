@@ -9,11 +9,21 @@ from django.utils import timezone
 from rest_framework import generics, serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from resources.models import BorrowRequest, Category, Resource, ResourceReport
+from notifications.models import Notification
+from notifications.services import create_notification
+from resources.models import (
+    BorrowRequest,
+    Category,
+    CommunityActivityEvent,
+    Report,
+    Resource,
+    ResourceReport,
+)
+from resources.report_serializers import AdminReportUpdateSerializer, ReportSerializer
 
 from .models import AdminActionLog, BorrowingDispute
 from .permissions import IsCommunityAdmin
@@ -54,6 +64,147 @@ def _month_counts(queryset, field):
         .values('month')
         .annotate(count=Count('pk'))
     }
+
+
+class CommunityActivityView(APIView):
+    permission_classes = (AllowAny,)
+
+    def get(self, request):
+        months = _month_starts()
+        start = months[0]
+        active_borrowing_statuses = (
+            BorrowRequest.Status.APPROVED,
+            BorrowRequest.Status.ACTIVE,
+            BorrowRequest.Status.RETURN_REQUESTED,
+            BorrowRequest.Status.COMPLETED,
+            BorrowRequest.Status.OVERDUE,
+        )
+        lender_ids = Resource.objects.filter(
+            owner__is_active=True,
+        ).values_list('owner_id', flat=True)
+        borrower_ids = BorrowRequest.objects.filter(
+            borrower__is_active=True,
+            status__in=active_borrowing_statuses,
+        ).values_list('borrower_id', flat=True)
+        resource_count = Resource.objects.count()
+        completed_requests = BorrowRequest.objects.filter(
+            status=BorrowRequest.Status.COMPLETED,
+        )
+
+        listing_counts = _month_counts(
+            Resource.objects.filter(created_at__date__gte=start),
+            'created_at',
+        )
+        completion_counts = _month_counts(
+            completed_requests.filter(updated_at__date__gte=start),
+            'updated_at',
+        )
+        availability_counts = _month_counts(
+            CommunityActivityEvent.objects.filter(
+                event_type=CommunityActivityEvent.EventType.RESOURCE_AVAILABLE_AGAIN,
+                occurred_at__date__gte=start,
+            ),
+            'occurred_at',
+        )
+        monthly_activity = []
+        for month in months:
+            label = month.strftime('%Y-%m')
+            monthly_activity.append({
+                'month': label,
+                'listings': listing_counts.get(label, 0),
+                'completed_transactions': completion_counts.get(label, 0),
+                'resources_available_again': availability_counts.get(label, 0),
+            })
+
+        recent_resources = (
+            Resource.objects.filter(
+                availability_status=Resource.Availability.AVAILABLE,
+                owner__is_active=True,
+            )
+            .select_related('category')
+            .prefetch_related('images')
+            .order_by('-created_at', '-pk')[:6]
+        )
+        recently_added = []
+        for resource in recent_resources:
+            image = next(iter(resource.images.all()), None)
+            recently_added.append({
+                'id': resource.pk,
+                'title': resource.title,
+                'category': resource.category.name,
+                'condition': resource.get_condition_display(),
+                'availability': resource.get_availability_status_display(),
+                'created_at': resource.created_at,
+                'image_url': request.build_absolute_uri(image.image.url) if image else None,
+            })
+
+        recent_completions = (
+            completed_requests.select_related('resource__category')
+            .order_by('-updated_at', '-pk')[:6]
+        )
+        recently_completed = [{
+            'resource_title': borrow_request.resource.title,
+            'category': borrow_request.resource.category.name,
+            'completed_at': borrow_request.updated_at,
+        } for borrow_request in recent_completions]
+
+        activity_feed = []
+        for resource in Resource.objects.filter(
+            owner__is_active=True,
+            availability_status=Resource.Availability.AVAILABLE,
+        ).select_related('category').order_by('-created_at', '-pk')[:6]:
+            activity_feed.append({
+                'type': 'resource_listed',
+                'resource_id': resource.pk,
+                'resource_title': resource.title,
+                'category': resource.category.name,
+                'occurred_at': resource.created_at,
+            })
+        for borrow_request in recent_completions:
+            activity_feed.append({
+                'type': 'borrowing_completed',
+                'resource_id': borrow_request.resource_id,
+                'resource_title': borrow_request.resource.title,
+                'category': borrow_request.resource.category.name,
+                'occurred_at': borrow_request.updated_at,
+            })
+        for event in CommunityActivityEvent.objects.filter(
+            event_type=CommunityActivityEvent.EventType.RESOURCE_AVAILABLE_AGAIN,
+            resource__owner__is_active=True,
+        ).select_related('resource__category').order_by('-occurred_at', '-pk')[:6]:
+            activity_feed.append({
+                'type': 'resource_available_again',
+                'resource_id': event.resource_id,
+                'resource_title': event.resource.title,
+                'category': event.resource.category.name,
+                'occurred_at': event.occurred_at,
+            })
+        activity_feed.sort(key=lambda event: event['occurred_at'], reverse=True)
+
+        return Response({
+            'stats': {
+                'total_resources': resource_count,
+                'completed_transactions': completed_requests.count(),
+                'active_lenders': Resource.objects.filter(
+                    owner__is_active=True,
+                ).values('owner_id').distinct().count(),
+                'active_borrowers': BorrowRequest.objects.filter(
+                    borrower__is_active=True,
+                    status__in=active_borrowing_statuses,
+                ).values('borrower_id').distinct().count(),
+                'active_members': lender_ids.union(borrower_ids).count(),
+            },
+            'popular_categories': list(
+                Category.objects.annotate(resource_count=Count('resources'))
+                .filter(resource_count__gt=0)
+                .order_by('-resource_count', 'name')
+                .values('id', 'name', 'resource_count')[:6]
+            ),
+            'recent_resources': recently_added,
+            'recent_completed_transactions': recently_completed,
+            'monthly_activity': monthly_activity,
+            'activity_feed': activity_feed[:12],
+        })
 
 
 class AdminDashboardView(APIView):
@@ -121,6 +272,11 @@ class AdminDashboardView(APIView):
             status__in=(BorrowingDispute.Status.OPEN, BorrowingDispute.Status.INVESTIGATING),
         ).count()
         open_report_count = ResourceReport.objects.filter(status=ResourceReport.Status.OPEN).count()
+        community_report_count = Report.objects.filter(is_legacy_listing_report=False).count()
+        open_community_report_count = Report.objects.filter(
+            is_legacy_listing_report=False,
+            status__in=(Report.Status.PENDING, Report.Status.UNDER_REVIEW),
+        ).count()
         return Response({
             'stats': {
                 'total_users': User.objects.count(),
@@ -145,6 +301,8 @@ class AdminDashboardView(APIView):
                     status=ResourceReport.Status.OPEN,
                 ).values('resource_id').distinct().count(),
                 'open_listing_reports': open_report_count,
+                'community_reports': community_report_count,
+                'open_community_reports': open_community_report_count,
                 'open_disputes': open_disputes,
             },
             'monthly': monthly,
@@ -258,7 +416,11 @@ class ReactivateUserView(AdminUserStatusView):
 class AdminResourceReportListView(generics.ListAPIView):
     permission_classes = (IsCommunityAdmin,)
     serializer_class = AdminResourceReportSerializer
-    queryset = ResourceReport.objects.select_related('resource', 'reporter', 'reviewed_by')
+    queryset = ResourceReport.objects.filter(is_legacy_listing_report=True).select_related(
+        'resource',
+        'reporter',
+        'reviewed_by',
+    )
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -281,7 +443,7 @@ class AdminResourceReportListView(generics.ListAPIView):
 class AdminResourceReportUpdateView(generics.UpdateAPIView):
     permission_classes = (IsCommunityAdmin,)
     serializer_class = AdminResourceReportUpdateSerializer
-    queryset = ResourceReport.objects.all()
+    queryset = ResourceReport.objects.filter(is_legacy_listing_report=True)
 
     def perform_update(self, serializer):
         with transaction.atomic():
@@ -293,6 +455,68 @@ class AdminResourceReportUpdateView(generics.UpdateAPIView):
                 report.pk,
                 f'Updated listing report #{report.pk} to {report.status}.',
             )
+
+
+class AdminReportListView(generics.ListAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = ReportSerializer
+    queryset = Report.objects.filter(is_legacy_listing_report=False).select_related(
+        'reporter',
+        'reported_user',
+        'resource',
+        'borrow_request__resource',
+    ).prefetch_related('evidence')
+    pagination_class = PageNumberPagination
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        status_value = self.request.query_params.get('status', '').strip()
+        search = self.request.query_params.get('search', '').strip()
+        if status_value and status_value not in (
+            Report.Status.PENDING,
+            Report.Status.UNDER_REVIEW,
+            Report.Status.RESOLVED,
+            Report.Status.REJECTED,
+        ):
+            raise ValidationError({'status': 'Choose a valid report status.'})
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        if search:
+            queryset = queryset.filter(
+                Q(reason__icontains=search)
+                | Q(details__icontains=search)
+                | Q(reporter__email__icontains=search)
+                | Q(reported_user__email__icontains=search)
+                | Q(resource_title__icontains=search)
+            )
+        return queryset
+
+
+class AdminReportUpdateView(generics.UpdateAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminReportUpdateSerializer
+    queryset = Report.objects.filter(is_legacy_listing_report=False).select_related('reporter')
+
+    def perform_update(self, serializer):
+        previous_status = self.get_object().status
+        with transaction.atomic():
+            report = serializer.save(reviewed_by=self.request.user, reviewed_at=timezone.now())
+            record_admin_action(
+                self.request.user,
+                'report.update',
+                'report',
+                report.pk,
+                f'Updated report #{report.pk} to {report.status}.',
+            )
+            if report.status != previous_status or report.moderation_note:
+                create_notification(
+                    user=report.reporter,
+                    title='Your report was updated',
+                    message=f'Your {report.get_category_display().lower()} report is now {report.get_status_display().lower()}.',
+                    notification_type=Notification.Type.REPORT_STATUS_UPDATED,
+                    related_object=report,
+                    link='/my-reports',
+                )
 
 
 class BorrowingDisputeListCreateView(APIView):

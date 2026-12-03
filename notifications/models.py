@@ -19,6 +19,8 @@ class Notification(models.Model):
         NEW_REVIEW = 'new_review', 'New review received'
         REVIEW_REPORTED = 'review_reported', 'Review reported'
         RESOURCE_REPORTED = 'resource_reported', 'Resource listing reported'
+        REPORT_RECEIVED = 'report_received', 'Platform report received'
+        REPORT_STATUS_UPDATED = 'report_status_updated', 'Report status updated'
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

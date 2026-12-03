@@ -3,6 +3,7 @@ from django.db import models
 from django.db.models import F, Q
 from django.db.models.functions import Lower
 
+from .storage import PrivateReportEvidenceStorage
 from .validators import validate_approximate_location
 
 
@@ -151,6 +152,37 @@ class BorrowRequest(models.Model):
 
     def __str__(self):
         return f'{self.borrower} requests {self.resource}'
+
+
+class CommunityActivityEvent(models.Model):
+    class EventType(models.TextChoices):
+        RESOURCE_LISTED = 'resource_listed', 'Resource listed'
+        BORROWING_COMPLETED = 'borrowing_completed', 'Borrowing completed'
+        RESOURCE_AVAILABLE_AGAIN = 'resource_available_again', 'Resource available again'
+
+    event_type = models.CharField(max_length=32, choices=EventType.choices)
+    resource = models.ForeignKey(
+        Resource,
+        on_delete=models.CASCADE,
+        related_name='community_activity_events',
+    )
+    borrow_request = models.ForeignKey(
+        BorrowRequest,
+        on_delete=models.CASCADE,
+        related_name='community_activity_events',
+        blank=True,
+        null=True,
+    )
+    occurred_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('-occurred_at', '-pk')
+        indexes = [
+            models.Index(fields=('event_type', '-occurred_at'), name='community_event_type_date_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.get_event_type_display()} for resource {self.resource_id}'
 
 
 class UserReview(models.Model):
@@ -321,13 +353,39 @@ class ResourceReview(models.Model):
 
 class ResourceReport(models.Model):
     class Status(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        UNDER_REVIEW = 'under_review', 'Under review'
+        REJECTED = 'rejected', 'Rejected'
         OPEN = 'open', 'Open'
         REVIEWED = 'reviewed', 'Reviewed'
         RESOLVED = 'resolved', 'Resolved'
         DISMISSED = 'dismissed', 'Dismissed'
 
+    class Category(models.TextChoices):
+        INAPPROPRIATE_LISTING = 'inappropriate_listing', 'Inappropriate listing'
+        MISLEADING_LISTING = 'misleading_listing', 'Misleading listing'
+        SUSPICIOUS_ACCOUNT = 'suspicious_account', 'Fake or suspicious account'
+        DAMAGED_RESOURCE = 'damaged_resource', 'Damaged resource'
+        NON_RETURN = 'non_return', 'Borrowed resource not returned'
+        MISCONDUCT = 'misconduct', 'Misconduct during a transaction'
+        OTHER = 'other', 'Other platform issue'
+
     resource = models.ForeignKey(
         Resource,
+        on_delete=models.SET_NULL,
+        related_name='reports',
+        blank=True,
+        null=True,
+    )
+    reported_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='reports_against',
+        blank=True,
+        null=True,
+    )
+    borrow_request = models.ForeignKey(
+        'BorrowRequest',
         on_delete=models.SET_NULL,
         related_name='reports',
         blank=True,
@@ -339,13 +397,19 @@ class ResourceReport(models.Model):
         on_delete=models.CASCADE,
         related_name='resource_reports',
     )
+    category = models.CharField(
+        max_length=32,
+        choices=Category.choices,
+        default=Category.INAPPROPRIATE_LISTING,
+    )
     reason = models.CharField(max_length=120)
     details = models.TextField(max_length=1000, blank=True)
     status = models.CharField(
-        max_length=12,
+        max_length=16,
         choices=Status.choices,
         default=Status.OPEN,
     )
+    is_legacy_listing_report = models.BooleanField(default=True)
     moderation_note = models.TextField(max_length=1000, blank=True)
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -356,15 +420,55 @@ class ResourceReport(models.Model):
     )
     reviewed_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ('-created_at',)
+        indexes = [
+            models.Index(
+                fields=('reporter', '-created_at'),
+                name='reporter_reports_created_idx',
+            ),
+            models.Index(
+                fields=('is_legacy_listing_report', 'status', '-created_at'),
+                name='report_legacy_status_idx',
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=('resource', 'reporter'),
                 name='unique_resource_report_per_user',
+                condition=Q(is_legacy_listing_report=True),
+            ),
+            models.UniqueConstraint(
+                fields=('resource', 'reporter'),
+                name='unique_community_report_per_resource_user',
+                condition=Q(is_legacy_listing_report=False),
             ),
         ]
 
     def __str__(self):
         return f'Report for {self.resource_title or self.resource_id or "removed resource"}'
+
+
+# Report is the shared reporting model; ResourceReport remains as a compatibility alias.
+Report = ResourceReport
+
+
+class ReportEvidence(models.Model):
+    report = models.ForeignKey(
+        ResourceReport,
+        on_delete=models.CASCADE,
+        related_name='evidence',
+    )
+    image = models.ImageField(
+        upload_to='%Y/%m/',
+        storage=PrivateReportEvidenceStorage(),
+    )
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('uploaded_at', 'pk')
+
+    def __str__(self):
+        return f'Evidence for report {self.report_id}'

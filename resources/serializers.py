@@ -5,13 +5,14 @@ from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
 
-from .models import BorrowRequest, Category, Resource, ResourceImage
+from .models import BorrowRequest, Category, ReportEvidence, Resource, ResourceImage
 from .validators import validate_approximate_location
 
 
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
 ALLOWED_IMAGE_FORMATS = {'JPEG', 'PNG', 'WEBP'}
 MAX_IMAGES_PER_RESOURCE = 8
+MAX_REPORT_EVIDENCE_FILES = 5
 
 
 def validate_image_file(image):
@@ -72,6 +73,13 @@ class ResourceImageSerializer(serializers.ModelSerializer):
 
 
 class ResourceImageUploadSerializer(serializers.Serializer):
+    image = serializers.ImageField()
+
+    def validate_image(self, image):
+        return validate_image_file(image)
+
+
+class ReportEvidenceUploadSerializer(serializers.Serializer):
     image = serializers.ImageField()
 
     def validate_image(self, image):

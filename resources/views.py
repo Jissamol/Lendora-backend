@@ -233,7 +233,6 @@ class ResourceFavoritesListView(generics.ListAPIView):
     def get_queryset(self):
         queryset = Resource.objects.filter(
             favorites__user=self.request.user,
-            availability_status=Resource.Availability.AVAILABLE,
         ).select_related('owner', 'category').prefetch_related('images')
         queryset = with_favorite_flag(queryset.distinct(), self.request.user)
         return apply_resource_filters(self.request, queryset)
@@ -247,6 +246,8 @@ class ResourceFavoriteView(APIView):
             Resource.objects.filter(availability_status=Resource.Availability.AVAILABLE),
             pk=resource_id,
         )
+        if resource.owner_id == request.user.pk:
+            raise ValidationError('You cannot favorite your own resource.')
         _, created = Favorite.objects.get_or_create(user=request.user, resource=resource)
         return Response(
             {'is_favorite': True},
@@ -256,6 +257,18 @@ class ResourceFavoriteView(APIView):
     def delete(self, request, resource_id):
         Favorite.objects.filter(user=request.user, resource_id=resource_id).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ResourceFavoriteCheckView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request, resource_id):
+        get_object_or_404(Resource, pk=resource_id)
+        is_favorite = Favorite.objects.filter(
+            user=request.user,
+            resource_id=resource_id,
+        ).exists()
+        return Response({'is_favorite': is_favorite})
 
 
 class ResourceDetailView(generics.RetrieveUpdateDestroyAPIView):
