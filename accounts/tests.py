@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core import signing
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -111,14 +112,14 @@ class SignupApiTests(APITestCase):
 
     def test_superuser_login_returns_admin_role(self):
         user = get_user_model().objects.create_superuser(
-            username='admin@example.com',
-            email='admin@example.com',
+            username='admin',
+            email='admin@gmail.com',
             password='a-strong-password-123',
         )
 
         response = self.client.post(
             '/api/auth/login/',
-            {'username': 'admin@example.com', 'password': 'a-strong-password-123'},
+            {'username': 'admin@gmail.com', 'password': 'a-strong-password-123'},
             format='json',
         )
 
@@ -212,45 +213,54 @@ class EmailLifecycleApiTests(APITestCase):
         )
         return parse_qs(urlparse(link).query)[key][0]
 
-    def test_signup_verification_is_required_and_token_is_single_use(self):
-        email = 'verify-member@example.com'
+    def test_signup_does_not_require_verification_email_before_login(self):
+        email = 'member-without-verification@example.com'
         signup_response = self.signup(email)
-        token = self.email_query_value(0, 'verify-email', 'token')
 
         self.assertEqual(signup_response.status_code, status.HTTP_201_CREATED)
-        self.assertTrue(signup_response.data['verification_email_sent'])
-        login_before_verification = self.client.post(
+        self.assertEqual(signup_response.data['detail'], 'Account created. You can log in now.')
+        self.assertEqual(mail.outbox, [])
+        user = get_user_model().objects.get(email=email)
+        self.assertTrue(user.email_verified)
+        login = self.client.post(
             '/api/auth/login/',
             {'username': email, 'password': 'strong-password-123'},
             format='json',
         )
-        self.assertEqual(login_before_verification.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(login.status_code, status.HTTP_200_OK)
 
-        verified = self.client.post(
-            '/api/auth/verify-email/',
-            {'token': token},
-            format='json',
+    def test_existing_unverified_account_can_log_in(self):
+        email = 'legacy-unverified@example.com'
+        get_user_model().objects.create_user(
+            username=email,
+            email=email,
+            password='strong-password-123',
+            email_verified=False,
         )
-        reused = self.client.post(
-            '/api/auth/verify-email/',
-            {'token': token},
-            format='json',
-        )
-        login_after_verification = self.client.post(
+
+        response = self.client.post(
             '/api/auth/login/',
             {'username': email, 'password': 'strong-password-123'},
             format='json',
         )
 
-        self.assertEqual(verified.status_code, status.HTTP_200_OK)
-        self.assertNotIn(token, str(verified.data))
-        self.assertEqual(reused.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(login_after_verification.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
 
     @override_settings(EMAIL_VERIFICATION_TIMEOUT_SECONDS=1)
     def test_expired_verification_token_is_rejected(self):
-        self.signup('expired-verify@example.com')
-        token = self.email_query_value(0, 'verify-email', 'token')
+        from accounts.email_services import EMAIL_VERIFICATION_SALT
+
+        user = get_user_model().objects.create_user(
+            username='expired-verify@example.com',
+            email='expired-verify@example.com',
+            password='strong-password-123',
+            email_verified=False,
+        )
+        token = signing.dumps(
+            {'user_id': user.pk, 'email': user.email},
+            salt=EMAIL_VERIFICATION_SALT,
+            compress=True,
+        )
         time.sleep(2.1)
 
         response = self.client.post(
@@ -447,6 +457,7 @@ class PreferredLocationApiTests(APITestCase):
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class ProfileApiTests(APITestCase):
     @classmethod
     def setUpClass(cls):
@@ -462,6 +473,7 @@ class ProfileApiTests(APITestCase):
         super().tearDownClass()
 
     def setUp(self):
+        mail.outbox.clear()
         user_model = get_user_model()
         self.user = user_model.objects.create_user(
             username='profile-owner@example.com',
@@ -539,35 +551,18 @@ class ProfileApiTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['email'], 'updated-profile@example.com')
-        self.assertTrue(response.data['verification_email_sent'])
+        self.assertNotIn('verification_email_sent', response.data)
+        self.assertEqual(mail.outbox, [])
         self.assertEqual(response.data['full_name'], 'Updated Profile Name')
         self.assertEqual(response.data['phone_number'], '+1 (415) 555-0132')
         self.user.refresh_from_db()
         self.assertEqual(self.user.username, 'updated-profile@example.com')
-        self.assertFalse(self.user.email_verified)
+        self.assertTrue(self.user.email_verified)
         self.assertEqual(self.user.role, get_user_model().Role.BORROWER)
         self.assertFalse(self.user.is_staff)
         self.assertFalse(self.user.is_superuser)
         self.assertTrue(self.user.check_password('strong-password-123'))
         self.client.force_authenticate(user=None)
-        login_response = self.client.post(
-            '/api/auth/login/',
-            {'username': 'updated-profile@example.com', 'password': 'strong-password-123'},
-            format='json',
-        )
-        self.assertEqual(login_response.status_code, status.HTTP_401_UNAUTHORIZED)
-        verification_link = next(
-            line.strip()
-            for line in mail.outbox[-1].body.splitlines()
-            if '/verify-email?' in line
-        )
-        token = parse_qs(urlparse(verification_link).query)['token'][0]
-        verified = self.client.post(
-            '/api/auth/verify-email/',
-            {'token': token},
-            format='json',
-        )
-        self.assertEqual(verified.status_code, status.HTTP_200_OK)
         login_response = self.client.post(
             '/api/auth/login/',
             {'username': 'updated-profile@example.com', 'password': 'strong-password-123'},
