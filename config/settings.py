@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -261,6 +262,8 @@ REST_FRAMEWORK = {
         'ai_recommendations': '30/hour',
         'ai_assistant': '20/hour',
         'auth_signup': '10/hour',
+        'auth_login': '20/min',
+        'auth_refresh': '60/min',
         'auth_verification': '5/hour',
         'auth_password_reset': '5/hour',
     },
@@ -274,6 +277,8 @@ SENTENCE_TRANSFORMER_MODEL = os.getenv(
 )
 
 SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'AUTH_HEADER_TYPES': ('Bearer',),
     'ALGORITHM': 'HS256',
     'SIGNING_KEY': JWT_SIGNING_KEY,

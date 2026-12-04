@@ -62,6 +62,12 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(max_length=150, required=False)
     profile_picture = serializers.ImageField(required=False, allow_null=True)
     remove_profile_picture = serializers.BooleanField(write_only=True, required=False, default=False)
+    current_password = serializers.CharField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=False,
+    )
 
     class Meta:
         model = User
@@ -74,6 +80,7 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
             'location',
             'profile_picture',
             'remove_profile_picture',
+            'current_password',
         )
         extra_kwargs = {
             'email': {'required': False},
@@ -118,11 +125,19 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 'profile_picture': 'Upload a new picture or remove the current picture, not both.',
             })
+        new_email = attrs.get('email')
+        if new_email is not None and new_email.casefold() != self.instance.email.casefold():
+            current_password = attrs.get('current_password', '')
+            if not current_password or not self.instance.check_password(current_password):
+                raise serializers.ValidationError({
+                    'current_password': 'Enter your current password to change your email address.',
+                })
         return attrs
 
     def update(self, instance, validated_data):
         full_name = validated_data.pop('full_name', None)
         remove_picture = validated_data.pop('remove_profile_picture', False)
+        validated_data.pop('current_password', None)
         old_picture = instance.profile_picture
         old_picture_name = old_picture.name if old_picture else None
         if full_name is not None:

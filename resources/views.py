@@ -11,7 +11,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated, IsAuthenticate
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Category, Favorite, Resource, ResourceImage
+from .models import BorrowRequest, Category, Favorite, Resource, ResourceImage
 from .permissions import IsAdminOrReadOnly, IsOwnerOrAdmin
 from .serializers import (
     MAX_IMAGES_PER_RESOURCE,
@@ -60,6 +60,7 @@ def apply_resource_filters(request, queryset):
                 | Q(description__icontains=term)
                 | Q(category__name__icontains=term)
                 | Q(category__description__icontains=term)
+                | Q(tags__icontains=term)
             )
 
     location = request.query_params.get('location', '').strip()
@@ -286,8 +287,14 @@ class ResourceDetailView(generics.RetrieveUpdateDestroyAPIView):
                 availability_status=Resource.Availability.AVAILABLE
             )
             if user.is_authenticated:
+                participant_requests = BorrowRequest.objects.filter(
+                    resource_id=OuterRef('pk'),
+                    borrower_id=user.pk,
+                )
                 queryset = self.queryset.filter(
-                    Q(availability_status=Resource.Availability.AVAILABLE) | Q(owner=user)
+                    Q(availability_status=Resource.Availability.AVAILABLE)
+                    | Q(owner=user)
+                    | Exists(participant_requests)
                 )
         return with_favorite_flag(queryset, user)
 
@@ -310,6 +317,25 @@ class ResourceDetailView(generics.RetrieveUpdateDestroyAPIView):
         )
         image_serializer.is_valid(raise_exception=True)
         resource = serializer.instance
+        new_availability = serializer.validated_data.get(
+            'availability_status',
+            resource.availability_status,
+        )
+        if new_availability in (
+            Resource.Availability.AVAILABLE,
+            Resource.Availability.PENDING,
+        ) and resource.borrow_requests.filter(
+            status__in=(
+                BorrowRequest.Status.ACTIVE,
+                BorrowRequest.Status.RETURN_REQUESTED,
+                BorrowRequest.Status.OVERDUE,
+            ),
+        ).exists():
+            raise ValidationError({
+                'availability_status': (
+                    'This resource has an active borrowing and cannot be marked available until it is returned.'
+                ),
+            })
         existing_images = resource.images.all()
         if not remove_image_ids.issubset(set(existing_images.values_list('pk', flat=True))):
             raise ValidationError({'remove_image_ids': 'One or more images do not belong to this resource.'})
@@ -335,6 +361,17 @@ class ResourceDetailView(generics.RetrieveUpdateDestroyAPIView):
                 )
 
     def perform_destroy(self, instance):
+        if not is_admin(self.request.user) and instance.borrow_requests.filter(
+            status__in=(
+                BorrowRequest.Status.APPROVED,
+                BorrowRequest.Status.ACTIVE,
+                BorrowRequest.Status.RETURN_REQUESTED,
+                BorrowRequest.Status.OVERDUE,
+            ),
+        ).exists():
+            raise ValidationError({
+                'detail': 'This resource has active or approved borrowings and cannot be deleted.',
+            })
         with transaction.atomic():
             if is_admin(self.request.user):
                 from community_admin.services import record_admin_action
@@ -371,6 +408,8 @@ class CategoryViewSet(viewsets.ModelViewSet):
             )
 
     def perform_update(self, serializer):
+        old_image = serializer.instance.image
+        old_image_name = old_image.name if old_image else None
         with transaction.atomic():
             category = serializer.save()
             from community_admin.services import record_admin_action
@@ -382,6 +421,9 @@ class CategoryViewSet(viewsets.ModelViewSet):
                 category.pk,
                 f'Updated category "{category.name}".',
             )
+        new_image_name = category.image.name if category.image else None
+        if old_image_name and old_image_name != new_image_name:
+            old_image.storage.delete(old_image_name)
 
     def perform_destroy(self, instance):
         if instance.resources.exists():

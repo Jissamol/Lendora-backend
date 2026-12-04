@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
+from django.db.models import Avg, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import generics
 from rest_framework.exceptions import ValidationError
@@ -8,7 +9,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from notifications.models import Notification
 from notifications.services import create_notification
 
-from .models import Resource
+from .models import BorrowRequest, Resource, ResourceReview
 from .review_serializers import ResourceReportSerializer, ResourceReviewSerializer
 
 
@@ -26,6 +27,36 @@ class ResourceReviewListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         return self.get_resource().reviews.select_related('reviewer')
+
+    def list(self, request, *args, **kwargs):
+        resource = self.get_resource()
+        queryset = resource.reviews.select_related('reviewer')
+        page = self.paginate_queryset(queryset)
+        serializer = self.get_serializer(page if page is not None else queryset, many=True)
+        response = (
+            self.get_paginated_response(serializer.data)
+            if page is not None
+            else generics.Response(serializer.data)
+        )
+        avg = queryset.aggregate(average_rating=Avg('rating'))['average_rating']
+        has_reviewed = (
+            request.user.is_authenticated
+            and ResourceReview.objects.filter(resource=resource, reviewer=request.user).exists()
+        )
+        can_review = (
+            request.user.is_authenticated
+            and not has_reviewed
+            and resource.owner_id != request.user.pk
+            and BorrowRequest.objects.filter(
+                resource=resource,
+                borrower=request.user,
+                status=BorrowRequest.Status.COMPLETED,
+            ).exists()
+        )
+        response.data['average_rating'] = round(float(avg), 2) if avg is not None else None
+        response.data['has_reviewed'] = has_reviewed
+        response.data['can_review'] = can_review
+        return response
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -64,7 +95,9 @@ class ResourceReportCreateView(generics.CreateAPIView):
     def perform_create(self, serializer):
         resource = self.get_resource()
         User = get_user_model()
-        admins = User.objects.filter(is_staff=True).exclude(pk=self.request.user.pk)
+        admins = User.objects.filter(is_active=True).filter(
+            Q(is_staff=True) | Q(is_superuser=True)
+        ).exclude(pk=self.request.user.pk)
         try:
             with transaction.atomic():
                 report = serializer.save(
@@ -79,7 +112,7 @@ class ResourceReportCreateView(generics.CreateAPIView):
                         message=f'{resource.title} was reported: {report.reason}.',
                         notification_type=Notification.Type.RESOURCE_REPORTED,
                         related_object=report,
-                        link=f'/admin/resources',
+                        link='/admin-portal',
                     )
         except IntegrityError as error:
             raise ValidationError('You have already reported this resource.') from error

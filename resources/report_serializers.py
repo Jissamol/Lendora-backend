@@ -133,12 +133,33 @@ class ReportCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({
                 'reported_user_id': 'Select the account you are reporting.',
             })
+        if (
+            category == Report.Category.SUSPICIOUS_ACCOUNT
+            and reported_user
+            and Report.objects.filter(
+                reported_user=reported_user,
+                reporter=user,
+                category=Report.Category.SUSPICIOUS_ACCOUNT,
+                is_legacy_listing_report=False,
+            ).exists()
+        ):
+            raise serializers.ValidationError({
+                'reported_user_id': 'You have already submitted a report for this account.',
+            })
         if category in transaction_categories or (
             category == Report.Category.OTHER and borrow_request
         ):
             if not borrow_request:
                 raise serializers.ValidationError({
                     'borrow_request_id': 'Select the borrowing transaction related to this report.',
+                })
+            if Report.objects.filter(
+                borrow_request=borrow_request,
+                reporter=user,
+                is_legacy_listing_report=False,
+            ).exists():
+                raise serializers.ValidationError({
+                    'borrow_request_id': 'You have already submitted a report for this borrowing request.',
                 })
             if user.pk not in (borrow_request.borrower_id, borrow_request.resource.owner_id):
                 raise serializers.ValidationError({

@@ -176,8 +176,8 @@ class AIBorrowingAssistantView(APIView):
             'mode': intent['mode'],
             'search_mode': search_mode,
             'count': paginated.data['count'],
-            'next': paginated.data['next'],
-            'previous': paginated.data['previous'],
+            'next': None,
+            'previous': None,
             'criteria': {
                 'query': intent['query'],
                 'duration_days': intent['duration_days'],

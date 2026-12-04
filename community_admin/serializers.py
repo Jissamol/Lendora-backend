@@ -246,3 +246,32 @@ class AdminActionLogSerializer(serializers.ModelSerializer):
         if not log.actor:
             return 'Former administrator'
         return log.actor.get_full_name().strip() or 'Community admin'
+
+
+class AdminBorrowRequestSerializer(serializers.ModelSerializer):
+    resource_id = serializers.IntegerField(source='resource.pk', read_only=True)
+    resource_title = serializers.CharField(source='resource.title', read_only=True)
+    borrower_name = serializers.SerializerMethodField()
+    lender_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BorrowRequest
+        fields = (
+            'id',
+            'resource_id',
+            'resource_title',
+            'borrower_name',
+            'lender_name',
+            'start_date',
+            'expected_return_date',
+            'status',
+            'created_at',
+            'updated_at',
+        )
+        read_only_fields = fields
+
+    def get_borrower_name(self, borrow_request):
+        return borrow_request.borrower.get_full_name().strip() or 'Lendora member'
+
+    def get_lender_name(self, borrow_request):
+        return borrow_request.resource.owner.get_full_name().strip() or 'Lendora member'

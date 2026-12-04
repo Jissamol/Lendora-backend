@@ -184,6 +184,74 @@ class SignupApiTests(APITestCase):
         )
         self.assertEqual(logout_response.status_code, status.HTTP_204_NO_CONTENT)
 
+    def test_logout_rejects_another_users_refresh_token(self):
+        user_model = get_user_model()
+        user_a = user_model.objects.create_user(
+            username='a@example.com',
+            email='a@example.com',
+            password='a-strong-password-123',
+        )
+        user_b = user_model.objects.create_user(
+            username='b@example.com',
+            email='b@example.com',
+            password='a-strong-password-123',
+        )
+        login_a = self.client.post(
+            '/api/auth/login/',
+            {'username': user_a.email, 'password': 'a-strong-password-123'},
+            format='json',
+        )
+        login_b = self.client.post(
+            '/api/auth/login/',
+            {'username': user_b.email, 'password': 'a-strong-password-123'},
+            format='json',
+        )
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login_b.data['access']}")
+        response = self.client.post(
+            '/api/auth/logout/',
+            {'refresh': login_a.data['refresh']},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        refresh_a = self.client.post(
+            '/api/auth/refresh/',
+            {'refresh': login_a.data['refresh']},
+            format='json',
+        )
+        self.assertEqual(refresh_a.status_code, status.HTTP_200_OK)
+
+    @override_settings(REST_FRAMEWORK={
+        'DEFAULT_AUTHENTICATION_CLASSES': (
+            'rest_framework_simplejwt.authentication.JWTAuthentication',
+        ),
+        'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
+        'PAGE_SIZE': 12,
+        'DEFAULT_THROTTLE_RATES': {
+            'auth_login': '2/min',
+            'auth_refresh': '60/min',
+            'auth_signup': '10/hour',
+            'auth_verification': '5/hour',
+            'auth_password_reset': '5/hour',
+        },
+    })
+    def test_login_is_rate_limited(self):
+        cache.clear()
+        for _ in range(2):
+            self.client.post(
+                '/api/auth/login/',
+                {'username': 'unknown@example.com', 'password': 'wrong-password'},
+                format='json',
+            )
+        throttled = self.client.post(
+            '/api/auth/login/',
+            {'username': 'unknown@example.com', 'password': 'wrong-password'},
+            format='json',
+        )
+        cache.clear()
+        self.assertEqual(throttled.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class EmailLifecycleApiTests(APITestCase):
@@ -537,6 +605,7 @@ class ProfileApiTests(APITestCase):
             {
                 'full_name': 'Updated Profile Name',
                 'email': 'updated-profile@example.com',
+                'current_password': 'strong-password-123',
                 'phone_number': '+1 (415) 555-0132',
                 'bio': 'Sharing tools with my neighbors.',
                 'city': 'Oakland',
@@ -619,6 +688,26 @@ class ProfileApiTests(APITestCase):
         self.assertEqual(invalid_image.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(valid_image.status_code, status.HTTP_200_OK)
         self.assertTrue(valid_image.data['profile_picture'].endswith('.png'))
+
+    def test_profile_email_change_requires_valid_current_password(self):
+        self.client.force_authenticate(self.user)
+        missing_password = self.client.patch(
+            '/api/profile/update/',
+            {'email': 'new-email@example.com'},
+            format='json',
+        )
+        wrong_password = self.client.patch(
+            '/api/profile/update/',
+            {'email': 'new-email@example.com', 'current_password': 'wrong-password'},
+            format='json',
+        )
+
+        self.assertEqual(missing_password.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('current_password', missing_password.data)
+        self.assertEqual(wrong_password.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('current_password', wrong_password.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'profile-owner@example.com')
 
     def test_public_profile_excludes_private_data_and_unavailable_resources(self):
         available = self.create_resource(self.user, 'Available public item')

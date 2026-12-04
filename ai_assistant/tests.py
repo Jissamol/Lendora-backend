@@ -140,6 +140,8 @@ class AIResourceApiTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual([item['id'] for item in response.data['results']], [self.laptop.pk])
         self.assertEqual(response.data['criteria']['duration_days'], 3)
+        self.assertIsNone(response.data['next'])
+        self.assertIsNone(response.data['previous'])
         self.assertNotIn(self.unavailable_laptop.pk, [item['id'] for item in response.data['results']])
         self.assertNotIn(self.borrowers_own_laptop.pk, [item['id'] for item in response.data['results']])
 

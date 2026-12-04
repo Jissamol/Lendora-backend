@@ -216,3 +216,47 @@ class ReportApiTests(APITestCase):
 
         self.assertEqual(submission.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(listing.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_duplicate_transaction_and_account_reports_are_rejected(self):
+        self.client.force_authenticate(self.reporter)
+        first_tx = self.client.post(
+            '/api/reports/',
+            {
+                'category': Report.Category.MISCONDUCT,
+                'borrow_request_id': self.borrow_request.pk,
+                'description': 'First transaction report.',
+            },
+            format='json',
+        )
+        duplicate_tx = self.client.post(
+            '/api/reports/',
+            {
+                'category': Report.Category.DAMAGED_RESOURCE,
+                'borrow_request_id': self.borrow_request.pk,
+                'description': 'Duplicate transaction report.',
+            },
+            format='json',
+        )
+        first_account = self.client.post(
+            '/api/reports/',
+            {
+                'category': Report.Category.SUSPICIOUS_ACCOUNT,
+                'reported_user_id': self.other.pk,
+                'description': 'Suspicious behavior.',
+            },
+            format='json',
+        )
+        duplicate_account = self.client.post(
+            '/api/reports/',
+            {
+                'category': Report.Category.SUSPICIOUS_ACCOUNT,
+                'reported_user_id': self.other.pk,
+                'description': 'Duplicate suspicious behavior.',
+            },
+            format='json',
+        )
+
+        self.assertEqual(first_tx.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(duplicate_tx.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(first_account.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(duplicate_account.status_code, status.HTTP_400_BAD_REQUEST)

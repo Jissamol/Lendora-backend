@@ -286,6 +286,7 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
     lender_profile_id = serializers.IntegerField(source='resource.owner_id', read_only=True)
     viewer_is_borrower = serializers.SerializerMethodField()
     viewer_is_lender = serializers.SerializerMethodField()
+    can_confirm_collection = serializers.SerializerMethodField()
 
     class Meta:
         model = BorrowRequest
@@ -299,6 +300,7 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
             'lender_profile_id',
             'viewer_is_borrower',
             'viewer_is_lender',
+            'can_confirm_collection',
             'start_date',
             'expected_return_date',
             'message',
@@ -319,6 +321,18 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
         user = getattr(request, 'user', None)
         return bool(user and user.is_authenticated and borrow_request.resource.owner_id == user.pk)
 
+    def get_can_confirm_collection(self, borrow_request):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        today = timezone.localdate()
+        return bool(
+            user
+            and user.is_authenticated
+            and borrow_request.borrower_id == user.pk
+            and borrow_request.status == BorrowRequest.Status.APPROVED
+            and borrow_request.start_date <= today <= borrow_request.expected_return_date
+        )
+
     def validate(self, attrs):
         resource = attrs.get('resource')
         start_date = attrs.get('start_date')
@@ -331,7 +345,17 @@ class BorrowRequestSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'detail': 'Authentication is required.'})
         if resource.owner_id == request.user.pk:
             raise serializers.ValidationError({'resource_id': 'You cannot request your own resource.'})
-        if resource.availability_status != Resource.Availability.AVAILABLE:
+        booked_statuses = (
+            BorrowRequest.Status.APPROVED,
+            BorrowRequest.Status.ACTIVE,
+            BorrowRequest.Status.RETURN_REQUESTED,
+            BorrowRequest.Status.OVERDUE,
+        )
+        can_request_borrowed = (
+            resource.availability_status == Resource.Availability.BORROWED
+            and BorrowRequest.objects.filter(resource=resource, status__in=booked_statuses).exists()
+        )
+        if resource.availability_status != Resource.Availability.AVAILABLE and not can_request_borrowed:
             raise serializers.ValidationError({'resource_id': 'This resource is not currently available.'})
 
         if start_date and start_date < timezone.localdate():

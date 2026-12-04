@@ -16,7 +16,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .email_services import (
@@ -222,6 +223,13 @@ class PasswordResetConfirmView(APIView):
 
 class LoginView(TokenObtainPairView):
     serializer_class = LoginSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_login'
+
+
+class ThrottledTokenRefreshView(TokenRefreshView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_refresh'
 
 
 class MeView(APIView):
@@ -314,8 +322,14 @@ class LogoutView(APIView):
             )
 
         try:
-            RefreshToken(refresh_token).blacklist()
-        except Exception:
+            token = RefreshToken(refresh_token)
+            if str(token.payload.get('user_id')) != str(request.user.pk):
+                return Response(
+                    {'detail': 'Invalid refresh token.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            token.blacklist()
+        except (TokenError, ValueError, TypeError):
             return Response(
                 {'detail': 'Invalid refresh token.'},
                 status=status.HTTP_400_BAD_REQUEST,

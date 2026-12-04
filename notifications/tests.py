@@ -185,3 +185,14 @@ class NotificationWorkflowTests(APITestCase):
             user=self.lender,
             notification_type=Notification.Type.RESOURCE_REPORTED,
         ).exists())
+
+        list_reviews = self.client.get(f'/api/resources/{self.resource.pk}/reviews/')
+        self.assertEqual(list_reviews.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_reviews.data['average_rating'], 5.0)
+        self.assertTrue(list_reviews.data['has_reviewed'])
+        self.assertFalse(list_reviews.data['can_review'])
+        admin_notif = Notification.objects.get(
+            user=self.admin,
+            notification_type=Notification.Type.RESOURCE_REPORTED,
+        )
+        self.assertEqual(admin_notif.link, '/admin-portal')
