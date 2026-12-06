@@ -5,7 +5,7 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from resources.models import BorrowRequest, Resource
-from resources.serializers import validate_image_file
+from resources.serializers import SafeImageField, validate_image_file
 
 
 User = get_user_model()
@@ -60,7 +60,7 @@ def profile_resources(user, *, public):
 class ProfileUpdateSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(max_length=150, required=False)
     email = serializers.EmailField(max_length=150, required=False)
-    profile_picture = serializers.ImageField(required=False, allow_null=True)
+    profile_picture = SafeImageField(required=False, allow_null=True)
     remove_profile_picture = serializers.BooleanField(write_only=True, required=False, default=False)
     current_password = serializers.CharField(
         write_only=True,
@@ -276,15 +276,6 @@ class SignupSerializer(serializers.Serializer):
 
 
 class LoginSerializer(TokenObtainPairSerializer):
-    @classmethod
-    def get_token(cls, user):
-        token = super().get_token(user)
-        token['role'] = user.role
-        token['email'] = user.email
-        token['name'] = user.get_full_name()
-        token['is_superuser'] = user.is_superuser
-        return token
-
     def validate(self, attrs):
         identifier = attrs.get(get_user_model().USERNAME_FIELD)
         if isinstance(identifier, str) and '@' in identifier:

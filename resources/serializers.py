@@ -1,3 +1,4 @@
+import warnings
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -10,9 +11,20 @@ from .validators import validate_approximate_location
 
 
 MAX_IMAGE_SIZE = 5 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
 ALLOWED_IMAGE_FORMATS = {'JPEG', 'PNG', 'WEBP'}
 MAX_IMAGES_PER_RESOURCE = 8
 MAX_REPORT_EVIDENCE_FILES = 5
+
+
+class SafeImageField(serializers.ImageField):
+    def to_internal_value(self, data):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', Image.DecompressionBombWarning)
+                return super().to_internal_value(data)
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+            raise serializers.ValidationError('Image dimensions exceed the allowed limit.') from error
 
 
 def validate_image_file(image):
@@ -21,18 +33,28 @@ def validate_image_file(image):
 
     try:
         image.seek(0)
-        with Image.open(image) as uploaded_image:
-            if uploaded_image.format not in ALLOWED_IMAGE_FORMATS:
-                raise serializers.ValidationError('Upload a JPEG, PNG, or WebP image.')
-            uploaded_image.verify()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            with Image.open(image) as uploaded_image:
+                if uploaded_image.format not in ALLOWED_IMAGE_FORMATS:
+                    raise serializers.ValidationError('Upload a JPEG, PNG, or WebP image.')
+                if uploaded_image.width * uploaded_image.height > MAX_IMAGE_PIXELS:
+                    raise serializers.ValidationError('Each image must be 40 megapixels or smaller.')
+                uploaded_image.verify()
         image.seek(0)
-    except (UnidentifiedImageError, OSError, ValueError):
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+    ):
         raise serializers.ValidationError('The uploaded file is not a valid image.')
     return image
 
 
 class CategorySerializer(serializers.ModelSerializer):
-    image = serializers.ImageField(required=False, allow_null=True)
+    image = SafeImageField(required=False, allow_null=True)
     resource_count = serializers.SerializerMethodField()
 
     class Meta:
@@ -73,14 +95,14 @@ class ResourceImageSerializer(serializers.ModelSerializer):
 
 
 class ResourceImageUploadSerializer(serializers.Serializer):
-    image = serializers.ImageField()
+    image = SafeImageField()
 
     def validate_image(self, image):
         return validate_image_file(image)
 
 
 class ReportEvidenceUploadSerializer(serializers.Serializer):
-    image = serializers.ImageField()
+    image = SafeImageField()
 
     def validate_image(self, image):
         return validate_image_file(image)
