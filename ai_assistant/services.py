@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 
 from resources.models import Category, Resource
 from resources.views import apply_resource_filters, with_favorite_flag
@@ -77,7 +78,7 @@ def _encode(encoder, texts):
 
 def _resource_vectors(resources, encoder):
     resource_ids = [resource.pk for resource in resources]
-    saved = {
+    saved_embeddings = {
         item.resource_id: item
         for item in ResourceEmbedding.objects.filter(resource_id__in=resource_ids)
     }
@@ -86,30 +87,43 @@ def _resource_vectors(resources, encoder):
         resource
         for resource in resources
         if (
-            resource.pk not in saved
-            or saved[resource.pk].content_hash != _content_hash(texts[resource.pk])
-            or saved[resource.pk].model_name != settings.SENTENCE_TRANSFORMER_MODEL
+            resource.pk not in saved_embeddings
+            or saved_embeddings[resource.pk].content_hash != _content_hash(texts[resource.pk])
+            or saved_embeddings[resource.pk].model_name != settings.SENTENCE_TRANSFORMER_MODEL
         )
     ]
     if stale:
         encoded = _encode(encoder, [texts[resource.pk] for resource in stale])
         if encoded is None:
             return None
+        updated_at = timezone.now()
+        rows = []
+        encoded_by_id = {}
+        for resource, vector in zip(stale, encoded):
+            embedding = _to_float_list(vector)
+            encoded_by_id[resource.pk] = embedding
+            rows.append(ResourceEmbedding(
+                resource_id=resource.pk,
+                embedding=embedding,
+                content_hash=_content_hash(texts[resource.pk]),
+                model_name=settings.SENTENCE_TRANSFORMER_MODEL,
+                updated_at=updated_at,
+            ))
         with transaction.atomic():
-            for resource, vector in zip(stale, encoded):
-                ResourceEmbedding.objects.update_or_create(
-                    resource=resource,
-                    defaults={
-                        'embedding': _to_float_list(vector),
-                        'content_hash': _content_hash(texts[resource.pk]),
-                        'model_name': settings.SENTENCE_TRANSFORMER_MODEL,
-                    },
-                )
-        saved = {
-            item.resource_id: item
-            for item in ResourceEmbedding.objects.filter(resource_id__in=resource_ids)
-        }
-    return {resource_id: saved[resource_id].embedding for resource_id in resource_ids}
+            ResourceEmbedding.objects.bulk_create(
+                rows,
+                update_conflicts=True,
+                update_fields=('embedding', 'content_hash', 'model_name', 'updated_at'),
+                unique_fields=('resource',),
+            )
+        saved_embeddings.update({
+            resource_id: SimpleNamespace(embedding=embedding)
+            for resource_id, embedding in encoded_by_id.items()
+        })
+    return {
+        resource_id: saved_embeddings[resource_id].embedding
+        for resource_id in resource_ids
+    }
 
 
 def _cosine_score(left, right):
