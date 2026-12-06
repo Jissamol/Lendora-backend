@@ -163,7 +163,14 @@ class BorrowRequestListCreateView(generics.ListCreateAPIView):
                 resource = Resource.objects.select_for_update().get(
                     pk=serializer.validated_data['resource'].pk,
                 )
-                if resource.availability_status != Resource.Availability.AVAILABLE:
+                can_request_borrowed = (
+                    resource.availability_status == Resource.Availability.BORROWED
+                    and BorrowRequest.objects.filter(
+                        resource=resource,
+                        status__in=BOOKED_STATUSES,
+                    ).exists()
+                )
+                if resource.availability_status != Resource.Availability.AVAILABLE and not can_request_borrowed:
                     raise ValidationError({
                         'resource_id': 'This resource is not currently available.',
                     })
@@ -212,6 +219,8 @@ class BorrowRequestActionView(APIView):
     permission_classes = (IsAuthenticated,)
 
     def post(self, request, request_id, action):
+        if action not in ('approve', 'reject', 'complete', 'cancel', 'start', 'return'):
+            raise ValidationError({'action': 'Unknown borrowing request action.'})
         visible_request = get_object_or_404(
             BorrowRequest.objects.select_related('resource'),
             Q(borrower=request.user) | Q(resource__owner=request.user),
@@ -295,6 +304,17 @@ class BorrowRequestActionView(APIView):
                         'expected_return_date': (
                             'The requested borrowing period has ended. Please submit a new request.'
                         ),
+                    })
+                if BorrowRequest.objects.filter(
+                    resource=resource,
+                    status__in=(
+                        BorrowRequest.Status.ACTIVE,
+                        BorrowRequest.Status.RETURN_REQUESTED,
+                        BorrowRequest.Status.OVERDUE,
+                    ),
+                ).exclude(pk=borrow_request.pk).exists():
+                    raise ValidationError({
+                        'status': 'This resource is currently held by another active borrowing.',
                     })
                 borrow_request.status = BorrowRequest.Status.ACTIVE
                 resource.availability_status = Resource.Availability.BORROWED

@@ -5,10 +5,11 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from community_admin.permissions import IsCommunityAdmin
 from notifications.models import Notification
 from notifications.services import create_notification
 from community_admin.services import record_admin_action
@@ -139,7 +140,9 @@ class UserReviewReportCreateView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         review = self.get_review()
-        admins = get_user_model().objects.filter(is_staff=True).exclude(pk=self.request.user.pk)
+        admins = get_user_model().objects.filter(is_active=True).filter(
+            Q(is_staff=True) | Q(is_superuser=True)
+        ).exclude(pk=self.request.user.pk)
         try:
             with transaction.atomic():
                 report = serializer.save(review=review, reporter=self.request.user)
@@ -158,7 +161,7 @@ class UserReviewReportCreateView(generics.CreateAPIView):
 
 class AdminUserReviewReportListView(generics.ListAPIView):
     serializer_class = AdminUserReviewReportSerializer
-    permission_classes = (IsAdminUser,)
+    permission_classes = (IsCommunityAdmin,)
     queryset = UserReviewReport.objects.select_related(
         'reporter',
         'review',
@@ -166,10 +169,19 @@ class AdminUserReviewReportListView(generics.ListAPIView):
         'review__reviewee',
     )
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        status_value = self.request.query_params.get('status', '').strip()
+        if status_value and status_value not in UserReviewReport.Status.values:
+            raise ValidationError({'status': 'Choose a valid review report status.'})
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        return queryset
+
 
 class AdminUserReviewReportStatusView(generics.UpdateAPIView):
     serializer_class = AdminUserReviewReportStatusSerializer
-    permission_classes = (IsAdminUser,)
+    permission_classes = (IsCommunityAdmin,)
     queryset = UserReviewReport.objects.all()
 
     def perform_update(self, serializer):
@@ -186,7 +198,7 @@ class AdminUserReviewReportStatusView(generics.UpdateAPIView):
 
 class AdminUserReviewModerationView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = AdminUserReviewModerationSerializer
-    permission_classes = (IsAdminUser,)
+    permission_classes = (IsCommunityAdmin,)
     queryset = UserReview.objects.select_related(
         'borrow_request',
         'reviewer',

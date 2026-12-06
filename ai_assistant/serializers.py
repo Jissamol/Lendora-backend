@@ -1,11 +1,11 @@
 from rest_framework import serializers
 
 from resources.models import Category, Resource
-from resources.serializers import validate_image_file
+from resources.serializers import SafeImageField, validate_image_file
 
 
 class ImageAnalysisInputSerializer(serializers.Serializer):
-    image = serializers.ImageField()
+    image = SafeImageField()
 
     def validate_image(self, image):
         return validate_image_file(image)

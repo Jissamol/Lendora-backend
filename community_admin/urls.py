@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     AdminActivityListView,
+    AdminBorrowRequestListView,
     AdminDashboardView,
     AdminDisputeListView,
     AdminDisputeUpdateView,
@@ -35,6 +36,7 @@ urlpatterns = [
     path('admin/reports/<int:pk>/', AdminReportUpdateView.as_view(), name='community-admin-report-update'),
     path('admin/disputes/', AdminDisputeListView.as_view(), name='community-admin-disputes'),
     path('admin/disputes/<int:pk>/', AdminDisputeUpdateView.as_view(), name='community-admin-dispute-update'),
+    path('admin/borrow-requests/', AdminBorrowRequestListView.as_view(), name='community-admin-borrow-requests'),
     path('admin/activity/', AdminActivityListView.as_view(), name='community-admin-activity'),
     path(
         'borrow-requests/<int:request_id>/disputes/',

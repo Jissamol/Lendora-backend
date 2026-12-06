@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -252,15 +253,23 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_THROTTLE_CLASSES': (
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 12,
     'DEFAULT_THROTTLE_RATES': {
+        'anon': '300/hour',
+        'user': '1200/hour',
         'ai_image': '10/hour',
         'ai_description': '30/hour',
         'ai_search': '60/min',
         'ai_recommendations': '30/hour',
         'ai_assistant': '20/hour',
         'auth_signup': '10/hour',
+        'auth_login': '20/min',
+        'auth_refresh': '60/min',
         'auth_verification': '5/hour',
         'auth_password_reset': '5/hour',
     },
@@ -274,11 +283,14 @@ SENTENCE_TRANSFORMER_MODEL = os.getenv(
 )
 
 SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'AUTH_HEADER_TYPES': ('Bearer',),
     'ALGORITHM': 'HS256',
     'SIGNING_KEY': JWT_SIGNING_KEY,
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
+    'CHECK_REVOKE_TOKEN': True,
     'UPDATE_LAST_LOGIN': True,
 }
 

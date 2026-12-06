@@ -16,7 +16,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .email_services import (
@@ -115,25 +116,9 @@ class SignupView(generics.CreateAPIView):
     throttle_scope = 'auth_signup'
 
     def create(self, request, *args, **kwargs):
-        self.verification_email_sent = True
         response = super().create(request, *args, **kwargs)
-        response.data = {
-            'detail': (
-                'Account created. Check your email to verify your address before logging in.'
-                if self.verification_email_sent
-                else 'Account created, but the verification email could not be sent. Please request another email.'
-            ),
-            'verification_email_sent': self.verification_email_sent,
-        }
+        response.data = {'detail': 'Account created. You can log in now.'}
         return response
-
-    def perform_create(self, serializer):
-        user = serializer.save()
-        try:
-            send_verification_email(user)
-        except AuthEmailDeliveryError as error:
-            self.verification_email_sent = False
-            _log_email_delivery_error('verification', error)
 
 
 class VerifyEmailView(APIView):
@@ -238,6 +223,13 @@ class PasswordResetConfirmView(APIView):
 
 class LoginView(TokenObtainPairView):
     serializer_class = LoginSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_login'
+
+
+class ThrottledTokenRefreshView(TokenRefreshView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_refresh'
 
 
 class MeView(APIView):
@@ -300,18 +292,9 @@ class ProfileUpdateView(APIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
         email_changed = user.email.casefold() != previous_email.casefold()
-        verification_email_sent = None
         if email_changed:
             blacklist_user_refresh_tokens(user)
-            verification_email_sent = True
-            try:
-                send_verification_email(user)
-            except AuthEmailDeliveryError as error:
-                verification_email_sent = False
-                _log_email_delivery_error('verification', error)
         response_data = MyProfileSerializer(user, context={'request': request}).data
-        if email_changed:
-            response_data['verification_email_sent'] = verification_email_sent
         return Response(response_data)
 
 
@@ -339,8 +322,14 @@ class LogoutView(APIView):
             )
 
         try:
-            RefreshToken(refresh_token).blacklist()
-        except Exception:
+            token = RefreshToken(refresh_token)
+            if str(token.payload.get('user_id')) != str(request.user.pk):
+                return Response(
+                    {'detail': 'Invalid refresh token.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            token.blacklist()
+        except (TokenError, ValueError, TypeError):
             return Response(
                 {'detail': 'Invalid refresh token.'},
                 status=status.HTTP_400_BAD_REQUEST,

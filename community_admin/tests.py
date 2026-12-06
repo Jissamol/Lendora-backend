@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from resources.models import BorrowRequest, Category, Resource, ResourceReport
+from notifications.models import Notification
 
 from .models import AdminActionLog, BorrowingDispute
 
@@ -188,6 +189,24 @@ class CommunityAdminApiTests(APITestCase):
         self.assertEqual(resolved.data['status'], BorrowingDispute.Status.RESOLVED)
         self.assertEqual(resolved.data['resolution'], 'Replacement agreed by both parties.')
         self.assertTrue(AdminActionLog.objects.filter(action='dispute.update').exists())
+        self.assertTrue(Notification.objects.filter(
+            user=self.lender,
+            notification_type=Notification.Type.REPORT_RECEIVED,
+        ).exists())
+        self.assertTrue(Notification.objects.filter(
+            user=self.member,
+            notification_type=Notification.Type.REPORT_STATUS_UPDATED,
+        ).exists())
+
+    def test_admin_borrow_requests_endpoint_lists_and_filters_overdue_loans(self):
+        self.client.force_authenticate(self.member)
+        self.assertEqual(self.client.get('/api/admin/borrow-requests/').status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(self.admin)
+        overdue = self.client.get('/api/admin/borrow-requests/?status=overdue')
+        self.assertEqual(overdue.status_code, status.HTTP_200_OK)
+        self.assertEqual(overdue.data['count'], 1)
+        self.assertEqual(overdue.data['results'][0]['id'], self.borrow_request.pk)
 
     def test_category_deletion_is_blocked_when_in_use_and_resource_count_is_returned(self):
         self.client.force_authenticate(self.admin)

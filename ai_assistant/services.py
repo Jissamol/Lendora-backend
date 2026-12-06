@@ -7,7 +7,7 @@ from django.conf import settings
 from django.db import transaction
 
 from resources.models import Category, Resource
-from resources.views import apply_resource_filters
+from resources.views import apply_resource_filters, with_favorite_flag
 
 from .models import ResourceEmbedding
 from .providers import gemini_json
@@ -165,6 +165,7 @@ def _candidate_queryset(
     queryset = Resource.objects.filter(
         availability_status=Resource.Availability.AVAILABLE,
     ).select_related('owner', 'category').prefetch_related('images')
+    queryset = with_favorite_flag(queryset, user) if user else queryset
     if exclude_owner and user and user.is_authenticated:
         queryset = queryset.exclude(owner=user)
     if category_ids:

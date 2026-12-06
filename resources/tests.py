@@ -139,6 +139,16 @@ class ResourceApiTests(APITestCase):
         self.assertEqual(response.data['count'], 1)
         self.assertEqual(response.data['results'][0]['title'], self.resource.title)
 
+    def test_search_matches_resource_tags(self):
+        self.resource.tags = ['cordless', 'carpentry']
+        self.resource.save(update_fields=('tags',))
+
+        response = self.client.get('/api/resources/?search=carpentry')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['results'][0]['id'], self.resource.pk)
+
     def test_available_resource_details_are_readable_without_authentication(self):
         response = self.client.get(f'/api/resources/{self.resource.pk}/')
 
@@ -458,6 +468,35 @@ class ResourceApiTests(APITestCase):
         self.assertEqual(borrower_response.data['count'], 0)
         self.assertEqual(owner_response.data['count'], 1)
 
+    def test_owner_cannot_delete_or_reset_availability_during_active_borrowing(self):
+        today = timezone.localdate()
+        BorrowRequest.objects.create(
+            resource=self.resource,
+            borrower=self.other_user,
+            start_date=today,
+            expected_return_date=today + timedelta(days=2),
+            message='Need this drill.',
+            status=BorrowRequest.Status.ACTIVE,
+        )
+        self.resource.availability_status = Resource.Availability.BORROWED
+        self.resource.save(update_fields=('availability_status',))
+
+        self.client.force_authenticate(self.other_user)
+        participant_detail = self.client.get(f'/api/resources/{self.resource.pk}/')
+        self.assertEqual(participant_detail.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(self.owner)
+        reset_response = self.client.patch(
+            f'/api/resources/{self.resource.pk}/',
+            {'availability_status': Resource.Availability.AVAILABLE},
+            format='json',
+        )
+        delete_response = self.client.delete(f'/api/resources/{self.resource.pk}/')
+
+        self.assertEqual(reset_response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(delete_response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(Resource.objects.filter(pk=self.resource.pk).exists())
+
     def test_invalid_lending_period_is_rejected(self):
         self.client.force_authenticate(self.owner)
         response = self.client.post(
@@ -758,3 +797,36 @@ class BorrowRequestApiTests(APITestCase):
         response = self.client.get(f"/api/borrow-requests/{created.data['id']}/")
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_future_booking_allowed_while_borrowed_and_start_blocks_concurrent_active(self):
+        first = self.create_request(
+            start_date=self.today,
+            return_date=self.today + timedelta(days=2),
+        )
+        self.client.force_authenticate(self.owner)
+        self.client.post(f"/api/borrow-requests/{first.data['id']}/approve/")
+        self.client.force_authenticate(self.borrower)
+        self.client.post(f"/api/borrow-requests/{first.data['id']}/start/")
+
+        future_request = self.create_request(
+            borrower=self.other_borrower,
+            start_date=self.today + timedelta(days=4),
+            return_date=self.today + timedelta(days=6),
+        )
+        self.assertEqual(future_request.status_code, status.HTTP_201_CREATED)
+
+        self.client.force_authenticate(self.owner)
+        approved_future = self.client.post(f"/api/borrow-requests/{future_request.data['id']}/approve/")
+        self.assertEqual(approved_future.status_code, status.HTTP_200_OK)
+
+        BorrowRequest.objects.filter(pk=future_request.data['id']).update(start_date=self.today)
+        self.client.force_authenticate(self.other_borrower)
+        concurrent_start = self.client.post(f"/api/borrow-requests/{future_request.data['id']}/start/")
+        self.assertEqual(concurrent_start.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_unknown_borrow_action_returns_bad_request(self):
+        created = self.create_request()
+        self.client.force_authenticate(self.owner)
+        response = self.client.post(f"/api/borrow-requests/{created.data['id']}/unknown/")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

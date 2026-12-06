@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from notifications.models import Notification
 from notifications.services import create_notification
+from resources.borrowing_views import refresh_request_statuses
 from resources.models import (
     BorrowRequest,
     Category,
@@ -29,6 +30,7 @@ from .models import AdminActionLog, BorrowingDispute
 from .permissions import IsCommunityAdmin
 from .serializers import (
     AdminActionLogSerializer,
+    AdminBorrowRequestSerializer,
     AdminDisputeUpdateSerializer,
     AdminResourceReportSerializer,
     AdminResourceReportUpdateSerializer,
@@ -70,6 +72,12 @@ class CommunityActivityView(APIView):
     permission_classes = (AllowAny,)
 
     def get(self, request):
+        refresh_request_statuses(
+            BorrowRequest.objects.filter(
+                status__in=(BorrowRequest.Status.APPROVED, BorrowRequest.Status.ACTIVE),
+                expected_return_date__lt=timezone.localdate(),
+            ),
+        )
         months = _month_starts()
         start = months[0]
         active_borrowing_statuses = (
@@ -211,6 +219,12 @@ class AdminDashboardView(APIView):
     permission_classes = (IsCommunityAdmin,)
 
     def get(self, request):
+        refresh_request_statuses(
+            BorrowRequest.objects.filter(
+                status__in=(BorrowRequest.Status.APPROVED, BorrowRequest.Status.ACTIVE),
+                expected_return_date__lt=timezone.localdate(),
+            ),
+        )
         months = _month_starts()
         start = months[0]
         user_counts = _month_counts(
@@ -498,8 +512,9 @@ class AdminReportUpdateView(generics.UpdateAPIView):
     queryset = Report.objects.filter(is_legacy_listing_report=False).select_related('reporter')
 
     def perform_update(self, serializer):
-        previous_status = self.get_object().status
         with transaction.atomic():
+            locked_report = Report.objects.select_for_update().get(pk=serializer.instance.pk)
+            previous_status = locked_report.status
             report = serializer.save(reviewed_by=self.request.user, reviewed_at=timezone.now())
             record_admin_action(
                 self.request.user,
@@ -560,14 +575,41 @@ class BorrowingDisputeListCreateView(APIView):
 
     def post(self, request, request_id):
         borrow_request = self._get_borrow_request(request, request_id)
+        payload = request.data.copy()
+        payload['borrow_request_id'] = request_id
         serializer = DisputeCreateSerializer(
-            data={**request.data, 'borrow_request_id': request_id},
+            data=payload,
             context={'request': request},
         )
         serializer.is_valid(raise_exception=True)
         try:
             with transaction.atomic():
                 dispute = serializer.save(reporter=request.user)
+                other_party = (
+                    borrow_request.resource.owner
+                    if request.user.pk == borrow_request.borrower_id
+                    else borrow_request.borrower
+                )
+                create_notification(
+                    user=other_party,
+                    title='Borrowing dispute submitted',
+                    message=f'An issue was reported for {borrow_request.resource.title}: {dispute.subject}.',
+                    notification_type=Notification.Type.REPORT_RECEIVED,
+                    related_object=dispute,
+                    link=f'/borrow-requests/{borrow_request.pk}',
+                )
+                admins = User.objects.filter(is_active=True).filter(
+                    Q(is_staff=True) | Q(is_superuser=True)
+                ).exclude(pk=request.user.pk)
+                for admin in admins:
+                    create_notification(
+                        user=admin,
+                        title='Borrowing dispute submitted',
+                        message=f'A dispute was reported for {borrow_request.resource.title}: {dispute.subject}.',
+                        notification_type=Notification.Type.REPORT_RECEIVED,
+                        related_object=dispute,
+                        link='/admin-portal',
+                    )
         except IntegrityError as error:
             raise ValidationError('You have already reported an issue for this transaction.') from error
         return Response(
@@ -623,6 +665,63 @@ class AdminDisputeUpdateView(generics.UpdateAPIView):
                 dispute.pk,
                 f'Updated dispute #{dispute.pk} to {dispute.status}.',
             )
+            create_notification(
+                user=dispute.reporter,
+                title='Borrowing dispute updated',
+                message=f'Dispute "{dispute.subject}" is now {dispute.get_status_display().lower()}.',
+                notification_type=Notification.Type.REPORT_STATUS_UPDATED,
+                related_object=dispute,
+                link=f'/borrow-requests/{dispute.borrow_request_id}',
+            )
+            if status_value in (BorrowingDispute.Status.RESOLVED, BorrowingDispute.Status.DISMISSED):
+                other_party = (
+                    dispute.borrow_request.resource.owner
+                    if dispute.reporter_id == dispute.borrow_request.borrower_id
+                    else dispute.borrow_request.borrower
+                )
+                if other_party.pk != dispute.reporter_id:
+                    create_notification(
+                        user=other_party,
+                        title='Borrowing dispute updated',
+                        message=f'Dispute "{dispute.subject}" was marked {dispute.get_status_display().lower()}.',
+                        notification_type=Notification.Type.REPORT_STATUS_UPDATED,
+                        related_object=dispute,
+                        link=f'/borrow-requests/{dispute.borrow_request_id}',
+                    )
+
+
+class AdminBorrowRequestListView(generics.ListAPIView):
+    permission_classes = (IsCommunityAdmin,)
+    serializer_class = AdminBorrowRequestSerializer
+    pagination_class = PageNumberPagination
+
+    def get_queryset(self):
+        status_value = self.request.query_params.get('status', '').strip()
+        search = self.request.query_params.get('search', '').strip()
+        if status_value and status_value not in BorrowRequest.Status.values:
+            raise ValidationError({'status': 'Choose a valid borrowing status.'})
+        refresh_request_statuses(
+            BorrowRequest.objects.filter(
+                status__in=(BorrowRequest.Status.APPROVED, BorrowRequest.Status.ACTIVE),
+                expected_return_date__lt=timezone.localdate(),
+            ),
+        )
+        queryset = BorrowRequest.objects.select_related(
+            'resource',
+            'resource__owner',
+            'borrower',
+        )
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        if search:
+            queryset = queryset.filter(
+                Q(resource__title__icontains=search)
+                | Q(borrower__email__icontains=search)
+                | Q(borrower__first_name__icontains=search)
+                | Q(resource__owner__email__icontains=search)
+                | Q(resource__owner__first_name__icontains=search)
+            )
+        return queryset.order_by('-updated_at', '-pk')
 
 
 class AdminActivityListView(generics.ListAPIView):
