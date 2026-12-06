@@ -92,6 +92,12 @@ class Resource(models.Model):
                 name='resource_longitude_in_range',
             ),
         ]
+        indexes = [
+            models.Index(
+                fields=('availability_status', '-created_at'),
+                name='resource_avail_recent_idx',
+            ),
+        ]
 
     def __str__(self):
         return self.title
@@ -147,6 +153,16 @@ class BorrowRequest(models.Model):
                     'overdue',
                 )),
                 name='unique_open_borrow_request',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=('borrower', '-created_at'),
+                name='borrow_borrower_created_idx',
+            ),
+            models.Index(
+                fields=('status', 'expected_return_date'),
+                name='borrow_status_return_idx',
             ),
         ]
 

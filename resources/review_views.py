@@ -23,7 +23,12 @@ class ResourceReviewListCreateView(generics.ListCreateAPIView):
         return super().get_permissions()
 
     def get_resource(self):
-        return get_object_or_404(Resource.objects.select_related('owner'), pk=self.kwargs['resource_id'])
+        if not hasattr(self, '_review_resource'):
+            self._review_resource = get_object_or_404(
+                Resource.objects.select_related('owner'),
+                pk=self.kwargs['resource_id'],
+            )
+        return self._review_resource
 
     def get_queryset(self):
         return self.get_resource().reviews.select_related('reviewer')

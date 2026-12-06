@@ -38,12 +38,21 @@ class RequestConflict(APIException):
 def refresh_request_statuses(queryset):
     today = timezone.localdate()
     now = timezone.now()
-    for request_id, current_status, return_date, resource_id in queryset.values_list(
-        'pk',
-        'status',
-        'expected_return_date',
-        'resource_id',
-    ):
+    resources_to_mark_borrowed = set()
+    candidates = queryset.filter(
+        Q(status__in=(
+            BorrowRequest.Status.ACTIVE,
+            BorrowRequest.Status.RETURN_REQUESTED,
+            BorrowRequest.Status.OVERDUE,
+        ))
+        | Q(
+            status=BorrowRequest.Status.APPROVED,
+            expected_return_date__lt=today,
+        )
+    ).order_by().values_list(
+        'pk', 'status', 'expected_return_date', 'resource_id',
+    )
+    for request_id, current_status, return_date, resource_id in candidates.iterator(chunk_size=1000):
         updated_status = current_status
         if current_status == BorrowRequest.Status.APPROVED and return_date < today:
             updated_status = BorrowRequest.Status.CANCELLED
@@ -101,13 +110,15 @@ def refresh_request_statuses(queryset):
             BorrowRequest.Status.RETURN_REQUESTED,
             BorrowRequest.Status.OVERDUE,
         ):
-            Resource.objects.filter(
-                pk=resource_id,
-                availability_status=Resource.Availability.AVAILABLE,
-            ).update(
-                availability_status=Resource.Availability.BORROWED,
-                updated_at=now,
-            )
+            resources_to_mark_borrowed.add(resource_id)
+    if resources_to_mark_borrowed:
+        Resource.objects.filter(
+            pk__in=resources_to_mark_borrowed,
+            availability_status=Resource.Availability.AVAILABLE,
+        ).update(
+            availability_status=Resource.Availability.BORROWED,
+            updated_at=now,
+        )
 
 
 def request_queryset():
