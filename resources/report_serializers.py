@@ -2,7 +2,6 @@ from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
 from .models import BorrowRequest, Report, ReportEvidence, Resource
-from .serializers import ReportEvidenceUploadSerializer
 
 
 class ReportEvidenceSerializer(serializers.ModelSerializer):

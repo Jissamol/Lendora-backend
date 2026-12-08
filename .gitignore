@@ -1,8 +1,12 @@
 env/
+venv/
+.venv/
 __pycache__/
 *.py[cod]
+*.log
 *.sqlite3
 .env
+.env.*
 .env.example
 staticfiles/
 media/
