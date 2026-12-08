@@ -80,9 +80,10 @@ if IS_PRODUCTION and (
     not allowed_hosts_value.strip()
     or not ALLOWED_HOSTS
     or '*' in ALLOWED_HOSTS
+    or any('://' in host or '/' in host for host in ALLOWED_HOSTS)
     or any(host.lower() in {'localhost', '127.0.0.1', '::1'} for host in ALLOWED_HOSTS)
 ):
-    raise ImproperlyConfigured('Set explicit DJANGO_ALLOWED_HOSTS values for production.')
+    raise ImproperlyConfigured('Set explicit DJANGO_ALLOWED_HOSTS hostnames (no schemes or wildcards) for production.')
 
 
 # Application definition
@@ -231,6 +232,8 @@ CORS_ALLOWED_ORIGINS = csv_environment_setting(
     '' if IS_PRODUCTION else 'http://localhost:5173,http://127.0.0.1:5173',
 )
 CSRF_TRUSTED_ORIGINS = csv_environment_setting('CSRF_TRUSTED_ORIGINS')
+if IS_PRODUCTION and not CORS_ALLOWED_ORIGINS:
+    raise ImproperlyConfigured('Set CORS_ALLOWED_ORIGINS to the exact HTTPS frontend origin(s) in production.')
 if IS_PRODUCTION and any(
     not origin.startswith('https://')
     for origin in CORS_ALLOWED_ORIGINS + CSRF_TRUSTED_ORIGINS
@@ -425,11 +428,13 @@ except ValueError as error:
     raise ImproperlyConfigured('Authentication email timeouts must be integers.') from error
 if EMAIL_VERIFICATION_TIMEOUT_SECONDS <= 0 or PASSWORD_RESET_TIMEOUT <= 0:
     raise ImproperlyConfigured('Authentication email timeouts must be positive.')
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Lendora <noreply@example.com>')
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Lendora <noreply@example.com>').strip()
 if smtp_use_tls and smtp_use_ssl:
     raise ImproperlyConfigured('Choose either EMAIL_USE_TLS or EMAIL_USE_SSL, not both.')
 if IS_PRODUCTION and (not smtp_host or not (smtp_use_tls or smtp_use_ssl)):
     raise ImproperlyConfigured('Configure an email host and encrypted SMTP for production.')
+if IS_PRODUCTION and (not DEFAULT_FROM_EMAIL or 'example.com' in DEFAULT_FROM_EMAIL.lower()):
+    raise ImproperlyConfigured('Set DEFAULT_FROM_EMAIL to a verified sender address for production.')
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 EMAIL_HOST = smtp_host
 EMAIL_PORT = smtp_port
@@ -438,3 +443,73 @@ EMAIL_HOST_PASSWORD = smtp_password
 EMAIL_USE_TLS = smtp_use_tls
 EMAIL_USE_SSL = smtp_use_ssl
 EMAIL_TIMEOUT = smtp_timeout
+
+
+# Logging
+# Emit warnings, errors, and unhandled request exceptions to stdout/stderr for container/PaaS collection.
+
+LOG_LEVEL = os.getenv('DJANGO_LOG_LEVEL', 'INFO').strip().upper()
+if LOG_LEVEL not in {'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'}:
+    raise ImproperlyConfigured('DJANGO_LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, or CRITICAL.')
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'standard': {
+            'format': '%(asctime)s %(levelname)s %(name)s %(message)s',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'standard',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': 'WARNING' if IS_PRODUCTION else LOG_LEVEL,
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL if not IS_PRODUCTION else 'WARNING',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+        'django.security': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'accounts': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
+        'ai_assistant': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
+        'community_admin': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
+        'notifications': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
+        'resources': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
+    },
+}
